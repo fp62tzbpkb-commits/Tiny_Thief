@@ -73,7 +73,19 @@
 // ---------------- 全局常量 ----------------
 var CANVAS_W = 900;    // 画布宽度（像素）
 var CANVAS_H = 600;    // 画布高度（像素）
-var GROUND_TOP = 120;  // 地面开始的 y 坐标（上面是天空）
+var GROUND_TOP = 380;  // 天空/地面分界线的最高点（y）—— 和两栋房子的墙底边（y=380）是同一条线
+                      // 也是小偷移动的下限：再往上就是走进天空了
+
+// 地面是一条略上凸的平滑抛物线：
+//   最高点在 (GROUND_APEX_X, 380)，画面中心是 450，所以最高点偏右 80px；
+//   往两边缓缓下落，最左端比最高点低 GROUND_SAG，右端离最高点近、落得少一点。
+// 地面上任何一点的 y 用 groundY(x) 取；房子的底边、门的底边都顺着这条线画。
+var GROUND_APEX_X = 530;
+var GROUND_SAG = 16;
+function groundY(x) {
+  var t = (x - GROUND_APEX_X) / GROUND_APEX_X;
+  return GROUND_TOP + GROUND_SAG * t * t;
+}
 // 小偷每帧移动速度（像素/帧）。60fps 下 1 帧 = 16.67ms。
 // 现在定成 3.23：从木箱 (50,542) 跑到"窗口前的落脚点"(135,398) 实测正好 72 帧 = 1.20 秒。
 // 走的是"竖直 -> 水平 -> 竖直"的折线（见 buildThiefPath），实际路程
@@ -200,7 +212,7 @@ var boy = {
 var BOY_SPEED = 1.2;     // 小男孩走得比大人慢一点
 var BOY_RUN_SPEED = 2.8; // 被责骂后跑回风车的速度（比走路快得多）
 // 走出来的三个关键点：门洞内侧 -> 门外落脚点 -> 风车最左侧的站位
-var BOY_DOOR_IN  = { x: 705, y: 360 }; // 风车门洞内侧（门洞是 690~720 x 340~380）
+var BOY_DOOR_IN  = { x: 705, y: 345 }; // 风车门洞内侧（门洞是 675~735 x 310~380，和面包店门同高）
 var BOY_DOOR_OUT = { x: 705, y: 402 }; // 门外落脚点（风车墙底边 y=380 之外）
 var BOY_STAND    = { x: 650, y: 430 }; // 站位：风车塔身最左边缘（塔底左角 x=650）
 
@@ -249,14 +261,16 @@ var DISP_GAP_LEFT   = 270;  // 左侧参照：面包店门洞右边缘（门洞 
 var DISP_GAP_RIGHT  = 420;  // 右侧参照：房子（面包店墙体 80~420）最右边界
 var DISP_GAP_TOP    = 280;  // 上侧参照：上方小窗户底边（小窗 340,240,50,40）
 var DISP_GAP_BOTTOM = 380;  // 下侧参照：房子底座 = 地面线（墙体 200~380 的底边）
+// 橱窗在"门洞右沿 ~ 墙右沿"、"上留白 ~ 地面"这两段的居中位置上，再整体往左上各挪一点（DISP_SHIFT）
+var DISP_SHIFT = { x: -7, y: -7 };
 var displayWindow = {
-  x: (DISP_GAP_LEFT + DISP_GAP_RIGHT) / 2 - DISP_W / 2,   // 293
-  y: (DISP_GAP_TOP + DISP_GAP_BOTTOM) / 2 - DISP_H / 2,   // 291
+  x: (DISP_GAP_LEFT + DISP_GAP_RIGHT) / 2 - DISP_W / 2 + DISP_SHIFT.x,   // 286
+  y: (DISP_GAP_TOP + DISP_GAP_BOTTOM) / 2 - DISP_H / 2 + DISP_SHIFT.y,   // 284
   w: DISP_W,
   h: DISP_H
 };
-var DISP_CX = displayWindow.x + displayWindow.w / 2; // 橱窗中心 x = 345
-var DISP_CY = displayWindow.y + displayWindow.h / 2; // 橱窗中心 y = 330
+var DISP_CX = displayWindow.x + displayWindow.w / 2; // 橱窗中心 x = 338
+var DISP_CY = displayWindow.y + displayWindow.h / 2; // 橱窗中心 y = 323
 
 // ---------------- 橱窗里的三层蛋糕（新剧情道具） ----------------
 // 厨师走到屋外、正往小男孩那边去的时候（出门中 / 走向男孩 / 正在骂），
@@ -384,7 +398,10 @@ var ratSill = {
 };
 
 // 木箱（场景最左边，小偷的藏身处之一）
-var crate = { x: 25, y: 520, w: 50, h: 44 };
+// 尺寸：长和宽都 = 左边房子那扇窗户的宽度（70）。中心点固定在 (50,542) 不动 ——
+// 躲藏判定、开局位置、跑向窗台的路程计时都以这个中心为准（见 tryCrateClick / crateCX / crateCY）
+var CRATE_SIZE = openWindow.w;                                   // = 70
+var crate = { x: 50 - CRATE_SIZE / 2, y: 542 - CRATE_SIZE / 2, w: CRATE_SIZE, h: CRATE_SIZE };   // 15,507 70×70
 var crateCX = crate.x + crate.w / 2; // 木箱中心 x = 50
 var crateCY = crate.y + crate.h / 2; // 木箱中心 y = 542
 var CRATE_TOUCH_DIST = 70; // 小偷离木箱多近才能直接钻进去/出来
@@ -447,8 +464,9 @@ var PIE_CLICK_R = 24;     // 点击派的判定半径
 var THIEF_CLICK_R = 26;   // 点击小偷的判定半径
 
 // ---------------- 门（可开关，原有逻辑保留） ----------------
-var bakeryDoor   = { x: 210, y: 310, w: 60, h: 70, open: false }; // 面包店的门
-var windmillDoor = { x: 690, y: 340, w: 30, h: 40, open: false }; // 风车的门
+// style 是画法（见 drawOneDoor）：arch = 拱形门 + 深棕门框；recess = 凹入式门洞里的一扇长方形门
+var bakeryDoor   = { x: 210, y: 310, w: 60, h: 70, open: false, style: "arch" };     // 面包店的门
+var windmillDoor = { x: 675, y: 310, w: 60, h: 70, open: false, style: "recess" }; // 风车的门（放大到和面包店门等大，中轴仍是 705）
 var doors = [bakeryDoor, windmillDoor];
 
 // "待进门"的门编号：点了关着的门后先记住，等小偷走到门前再自动开门
@@ -457,7 +475,7 @@ var pendingDoorIndex = -1;
 // 每扇门背后的"房子内部"区域（小偷中心走进去 = 进房子，厨师看不见）
 var houseInteriors = [
   { x: 210, y: 310, w: 60, h: 70 }, // 面包店门洞内部
-  { x: 690, y: 340, w: 30, h: 40 }  // 风车门洞内部
+  { x: 675, y: 310, w: 60, h: 70 }  // 风车门洞内部
 ];
 
 var DOOR_TOUCH_DIST = 70; // 门开着时，小偷离门多近才响应点击
@@ -477,12 +495,12 @@ var hidingSpots = []; // 圆形躲藏点列表：{ x, y, r }
                       //   躲藏改由两栋房子之间的长草丛负责，见下方 bush）
 
 // ---------------- 草丛（新）：两栋房子之间那条长灌木丛 ----------------
-// 位置：左沿 = 面包店右墙外沿（80 + 340 = 420），右沿 = 风车塔左沿（660），
+// 位置：左沿 = 面包店右墙外沿（80 + 340 = 420），右沿 = 风车一层左墙（600），
 //       底边压在地面高度 556 上（小偷站进去时脚正好踩在草丛底边）。
 // 高度："比小偷稍微矮一点点" —— 小偷从脚底到头顶约 43px，草丛 36px，
 //       所以只从他头顶露出一小撮，身体全被草丛挡住。
 var BUSH_LEFT = 420;
-var BUSH_RIGHT = 660;
+var BUSH_RIGHT = 600;
 var BUSH_BOTTOM = 556;             // 草丛底边
 var BUSH_H = 36;                   // 草丛高度（比 43px 的小偷矮一点）
 var BUSH_WALK_Y = BUSH_BOTTOM - 16; // 小偷在草丛里走动时用的基准 y（脚底 = y + 16）
@@ -492,8 +510,25 @@ var bush = {
   w: BUSH_RIGHT - BUSH_LEFT,       // 宽 240
   h: BUSH_H
 };
-// 云朵状上沿的凸起：{ dx, r }，buildLevel 里按长度一次性铺好（固定值，不会每帧抖）
-var BUSH_BUMPS = [];
+// 两片重叠的云朵状灌木丛（原来是一整条 240 宽的连续草丛）
+//   `bush` 仍然是两片合起来的外接矩形（420~600 × 520~556）：点击框（bushClickRect）和躲藏判定
+//   （inBush / checkHiding）都只看这个矩形，所以形态变了、玩法没变。
+//   左片：420~530，高 36；右片：490~600，高 33。两片在 490~530 这 40px 上重叠，右片画在左片之上。
+//   白色勾边：每片沿自己的外轮廓描一圈。画法是"先用白色把整片放大 2px 画一遍，再用绿色盖上去"，
+//   露出来的白边只在轮廓外侧。右片是后画的，它在重叠处把左片的白边盖住 ——
+//   所以不重叠的地方两片都有白边，重叠处只有右片（前面那片）带白边。
+var BUSH_CLOUD_W = 110;                // 每片的宽度
+var BUSH_CLOUDS = [
+  { x: BUSH_LEFT, y: BUSH_BOTTOM - 36, w: BUSH_CLOUD_W, h: 36, phase: 0 },      // 左片
+  { x: BUSH_RIGHT - BUSH_CLOUD_W, y: BUSH_BOTTOM - 33, w: BUSH_CLOUD_W, h: 33, phase: 1.1 }   // 右片（在左片之上）
+];
+var BUSH_OUTLINE_W = 2;                // 白色勾边的粗细
+var BUSH_WHITE  = [255, 255, 255];
+var BUSH_DARK   = [58, 142, 62];       // 下半部分（比原来的 46,120,52 亮了一点）
+var BUSH_LIGHT  = [78, 172, 78];        // 上半部分（比原来的 62,150,66 亮了一点）
+var BUSH_HILITE = [118, 205, 116];     // 顶部受光的小高光（原 96,186,100）
+// 云朵状上沿的凸起：每片一组 [{ dx, r }]，buildLevel 里按长度一次性铺好（固定值，不会每帧抖）
+var BUSH_BUMPS = [[], []];
 
 // ============================================================
 // p5.js 核心函数
@@ -531,10 +566,12 @@ function buildLevel() {
   walls.push({ x: 270, y: 200, w: 150, h: 180 }); // 门右边的墙
   walls.push({ x: 210, y: 200, w: 60,  h: 110 }); // 门上方的墙
 
-  // 风车塔墙体：风车门（690~720 x 340~380）留门洞
-  walls.push({ x: 660, y: 260, w: 30, h: 120 }); // 门左边的墙
-  walls.push({ x: 720, y: 260, w: 30, h: 120 }); // 门右边的墙
-  walls.push({ x: 660, y: 260, w: 90, h: 80 });  // 门上方的墙
+  // 风车塔墙体：风车门洞（675~735 x 310~380，和面包店门等大）留门洞
+  // 一层轮廓放大到 600~794（比例照原作 1:1，见 drawWindmill），碰撞盒同步放宽，
+  // 否则新墙有 60px 是画出来却能穿过去的
+  walls.push({ x: 600, y: 218, w: 194, h: 92 });  // 门上方的墙（一层上半 + 二层）
+  walls.push({ x: 600, y: 310, w: 75,  h: 70 });  // 门左边的墙
+  walls.push({ x: 735, y: 310, w: 59,  h: 70 });  // 门右边的墙
 
   // 画面底部栅栏，防止小偷走出画面
   walls.push({ x: 0, y: 580, w: CANVAS_W, h: 20 });
@@ -546,16 +583,21 @@ function buildLevel() {
 
 // 草丛上沿那些云朵状的凸起：按长度均匀铺一排大小略有变化的圆
 // （用固定公式算，不用 random，免得每帧重算导致边缘抖动）
-// 两端的圆往里收一点，保证草丛的整体长度正好是 BUSH_LEFT ~ BUSH_RIGHT
+// 两端的圆往里收一点，保证这一片的整体长度正好是它自己的宽。
+// 结果存进 BUSH_BUMPS[c]：[ { dx, r } ]（dx 是在这一片内的 x，r 是半径）
 function buildBushBumps() {
-  BUSH_BUMPS = [];
+  BUSH_BUMPS = [[], []];
   var step = 22;
-  var i = 0;
-  for (var x = 20; x <= bush.w - 20; x += step) {
-    var r = 17 + 3 * sin(i * 1.7);   // 14 ~ 20 之间
-    var cx = constrain(x, r, bush.w - r);
-    BUSH_BUMPS.push({ dx: cx, r: r });
-    i++;
+  for (var c = 0; c < BUSH_CLOUDS.length; c++) {
+    var cl = BUSH_CLOUDS[c], list = [];
+    var i = 0;
+    for (var x = 20; x <= cl.w - 20; x += step) {
+      var r = 17 + 3 * sin(i * 1.7 + cl.phase);   // 14 ~ 20 之间
+      var cx = constrain(x, r, cl.w - r);
+      list.push({ dx: cx, r: r });
+      i++;
+    }
+    BUSH_BUMPS[c] = list;
   }
 }
 
@@ -606,6 +648,10 @@ function handleGameClick(mx, my) {
       if (!tryCakeClick(mx, my)) {
         showFeedback("小偷正在动手，先别乱点");
       }
+      return;
+    }
+    // 风车二层的窗户：点开窗、放纸飞机（互动点，不动小偷）
+    if (tryMillWindowClick(mx, my)) {
       return;
     }
     // 画面最右边那一条 = "从右边溜走"，优先级最高（那一带本来也没有别的东西可点）
@@ -2841,6 +2887,10 @@ function resetLevel() {
   ratSill.startAt = 0;
   ratSill.side = -1;
 
+  // 风车二层的窗户关回去，纸飞机收走
+  millWindowOpen = false;
+  plane.state = "none";
+
   buildLevel();
 }
 
@@ -2890,14 +2940,18 @@ function drawGame() {
   drawBakery();      // 含开着的窗户 + 窗台
   drawCrate();       // 木箱
   drawDoors();
+  drawGroundLine();  // 地面边线压在房子和门的底边之上，线才是连续的
   drawPie();         // 窗台上的派 / 地上的派
   drawRatOnGround(); // 来啃派的老鼠（画在派之上）
   drawBaker();       // 厨师（屋内自动被"挡住"，窗口只露上半身）
+  drawOpenWindowFront();  // 窗框压在厨师之上（上沿是斜的，要把厨师帽子上方漏出来的楔形盖掉）
   // 橱窗里的蛋糕画在厨师之后：厨师走到玻璃后面时，剪影被蛋糕挡住（蛋糕在前、人在后）
   drawThiefInGlassBody();  // 偷蛋糕的小偷：身体（在蛋糕之后，下半身被托盘挡住）
   drawDisplayCake();
+  drawDisplayCakeReflection(); // 四条反光斜线扫到蛋糕上的那一段（压在蛋糕之上、小偷双臂之下）
   drawThiefInGlassArms();  // 偷蛋糕的小偷：双臂（在蛋糕之前，伸到蛋糕上面）
-  drawDisplayGlassFront(); // 玻璃反光 + "人在玻璃后面"的蓝色覆盖层（压在最上面）
+  drawDisplayGlassFront(); // 小偷在屋里偷蛋糕时的半透明蓝罩（压在最上面）；厨师经过时不压，橱窗颜色不变
+  drawDisplayAwning();     // 橱窗的棚顶：一半搭在橱窗顶上，画在橱窗所有东西之后
   drawBakerAlert();  // 发现蛋糕不见：橱窗里厨师头右上角的红色感叹号（画在最上层）
   drawScoldMarks();  // 责骂小男孩时：头部前方的摇摆锯齿线 + 红色感叹号
   if (!escape.active) {
@@ -2913,27 +2967,435 @@ function drawGame() {
   }
   drawBoy();         // 小男孩（走出风车后一直站在风车最左侧）
   drawGivePie();     // 交派相关：头顶白色圆圈 + 胸前移动的派（画在人物之后，盖在上面）
+  drawPaperPlane();  // 纸飞机：从风车二层窗户飞出来，落在草丛上（画在草丛和人物之上）
   drawExitHint();    // 右边那条"溜走"的提示（拿到蛋糕之后才出现）
   drawHintText();
   drawFeedback();
 }
 
-// 天空 + 地面（原有）
+// 天空 + 地面：地面是一条略上凸的曲线（见 groundY），房子的底边顺着同一条线画
 function drawSkyAndGround() {
   noStroke();
   fill(110, 160, 220);
-  rect(0, 0, CANVAS_W, GROUND_TOP);
+  rect(0, 0, CANVAS_W, CANVAS_H);
 
   fill(180, 140, 90);
-  rect(0, GROUND_TOP, CANVAS_W, CANVAS_H - GROUND_TOP);
-
-  stroke(120, 90, 55);
-  strokeWeight(3);
-  line(0, GROUND_TOP, CANVAS_W, GROUND_TOP);
+  beginShape();
+  vertex(0, CANVAS_H);
+  vertex(0, groundY(0));
+  groundVertices(0, CANVAS_W);
+  vertex(CANVAS_W, CANVAS_H);
+  endShape(CLOSE);
   noStroke();
 }
 
-// 面包店：墙体 + 窗户 + 招牌
+// 地面那条深色边线：画在房子和门之后，这样线是连续的，
+// 看上去就是房子"坐"在线上，而不是把线切断
+function drawGroundLine() {
+  noFill();
+  stroke(120, 90, 55);
+  strokeWeight(3);
+  beginShape();
+  vertex(0, groundY(0));
+  groundVertices(0, CANVAS_W);
+  endShape();
+  noStroke();
+}
+
+// 把 xa~xb 这一段地面曲线（每 20px 取一点）加进当前正在画的多边形。
+// 调用方向决定顶点顺序：从 xa 往 xb 走，xa 可以大于 xb。
+function groundVertices(xa, xb) {
+  var step = (xb >= xa) ? 20 : -20;
+  var n = Math.floor(Math.abs(xb - xa) / Math.abs(step));
+  for (var i = 0; i <= n; i++) {
+    var x = xa + step * i;
+    vertex(x, groundY(x));
+  }
+  if (xa + step * n !== xb) {
+    vertex(xb, groundY(xb));   // 最后不足一步的零头补上，保证首尾正好落在端点上
+  }
+}
+
+// 把一块"竖着的矩形底边"换成地面曲线：从 (xa, yTop) 沿曲线走到 (xb, yTop)。
+// 用来给房子、门补上 y=380 到地面线之间那一小条 —— 墙底边是平的（380），
+// 地面在两边比它低几像素，不补的话房子下面就漏出一条天空。
+function groundFoot(xa, xb, yTop) {
+  beginShape();
+  vertex(xa, yTop);
+  vertex(xb, yTop);
+  groundVertices(xb, xa);
+  endShape(CLOSE);
+}
+
+// ---------------- 面包店的白/棕分界线 + 木框架构 ----------------
+
+// 分界线：从左檐角 (80,241) 到右檐角 (420,197) 的一条直线（左低右高，落差 44px）。
+// 它既是白色山墙和一层暖灰墙的交界，也是木梁的中线。
+// （之前是条贝塞尔弧，用户要求改回直线 —— 别再改回去了）
+var BAKERY_DIV = { x0: 80, y0: 241, x1: 420, y1: 197 };
+
+function bakeryDivY(x) {
+  var t = (x - BAKERY_DIV.x0) / (BAKERY_DIV.x1 - BAKERY_DIV.x0);
+  return BAKERY_DIV.y0 + (BAKERY_DIV.y1 - BAKERY_DIV.y0) * t;
+}
+
+// 压在分界线上的木梁，左右不等宽：
+//   左端 13px（线上 8 / 线下 5）-> 右端 8px（线上 5 / 线下 3）
+// 上宽下窄是因为窗顶离梁底只剩 5~8px，多留一点给一层。
+function bakeryBeamTop(x) {
+  var t = (x - BAKERY_DIV.x0) / (BAKERY_DIV.x1 - BAKERY_DIV.x0);
+  return bakeryDivY(x) - (8 - 3 * t);
+}
+function bakeryBeamBottom(x) {
+  var t = (x - BAKERY_DIV.x0) / (BAKERY_DIV.x1 - BAKERY_DIV.x0);
+  return bakeryDivY(x) + (5 - 2 * t);
+}
+// 画 xa~xb 这一段木梁（整根就是 drawBakeryBeam(80, 420)）
+// 木纹按整根梁的坐标画（frame 从 x=80 起算），所以开着的窗户里补画的那一段
+// 和整根梁上的纹路是接得上的
+function drawBakeryBeam(xa, xb) {
+  noStroke();
+  fill(TIMBER[0], TIMBER[1], TIMBER[2]);
+  quad(xa, bakeryBeamTop(xa), xb, bakeryBeamTop(xb),
+       xb, bakeryBeamBottom(xb), xa, bakeryBeamBottom(xa));
+  var bt = (bakeryBeamTop(420) - bakeryBeamTop(80)) / 340;      // 上沿的斜率（比下沿缓一点：梁是左粗右细的）
+  var n = Math.sqrt(1 + bt * bt);
+  drawWoodGrain(function (ctx) {
+    tracePoly(ctx, [[xa, bakeryBeamTop(xa)], [xb, bakeryBeamTop(xb)], [xb, bakeryBeamBottom(xb)], [xa, bakeryBeamBottom(xa)]]);
+  }, [{ ox: 80, oy: bakeryBeamTop(80), ax: 1 / n, ay: bt / n, lx: -bt / n, ly: 1 / n,
+        L: 340 * n, Wd: 13, Wd2: 8, rows: 3, seed: 7, pad: 2 }]);   // 顺着上沿走，从左端 13px 宽收窄到右端 8px
+}
+
+// ---------------- 深色墙面上的紫灰色方形补丁 ----------------
+// 两栋房子一层那块颜色更深的墙上，零星贴几块紫灰色的正方形补丁，纯装饰，让墙面不那么空。
+//   位置按固定编号算出来（grainRand），每帧都一样；只落在露在外面的墙上 ——
+//   门、窗、橱窗（含棚顶）、木框、石脚、地面附近都留出空，补丁不会被它们压住一半。
+//   两种紫灰交替着用，边长 7~11 不等。
+var PATCH_COLORS = [[190, 172, 190], [176, 156, 180]];   // 浅一点 / 深一点的紫灰
+var PATCH_GAP = 30;                                       // 相邻两块补丁的中心至少隔多远（零星，不扎堆）
+var PATCH_MARGIN = 6;                                     // 补丁离墙沿/木框/地面至少留多少
+
+// 在 x0~x1、y0~y1 这块范围里撒 count 块补丁：inside(box) 判定整块在允许的墙面内，
+// avoid 是一串 [x0, y0, x1, y1] 的矩形，补丁和它们谁也不许碰
+function buildPatches(o) {
+  var out = [], i = 0, guard = 0;
+  while (out.length < o.count && guard++ < 6000) {
+    var s = o.seed + i * 7; i++;
+    var sz = 7 + Math.floor(grainRand(s + 5) * 5);              // 边长 7~11
+    var x = o.x0 + grainRand(s) * (o.x1 - o.x0 - sz);
+    var y = o.y0 + grainRand(s + 1) * (o.y1 - o.y0 - sz);
+    var box = [x, y, x + sz, y + sz], c = [x + sz / 2, y + sz / 2];
+    var clear = o.avoid.every(function (r) { return box[2] < r[0] || box[0] > r[2] || box[3] < r[1] || box[1] > r[3]; }) &&
+                out.every(function (p) { return Math.hypot(p[0] + p[2] / 2 - c[0], p[1] + p[2] / 2 - c[1]) >= PATCH_GAP; });
+    if (clear && o.inside(box)) out.push([Math.round(x), Math.round(y), sz]);
+  }
+  return out;
+}
+
+var _bakeryPatches = null, _millPatches = null;
+
+// 面包店一层的暖灰墙：左右两根木柱之间（x=80/404 那两根，各 16 宽）、横梁之下、地面之上；
+// 避开开着的窗户（连同窗顶格挡和窗下长方体）、门（含门框）、橱窗 + 棚顶
+function bakeryPatches() {
+  if (!_bakeryPatches) {
+    _bakeryPatches = buildPatches({
+      x0: 80, x1: 420, y0: 197, y1: 380, count: 7, seed: 306,
+      inside: function (b) {
+        var cx = (b[0] + b[2]) / 2;
+        return b[0] >= 80 + 16 + PATCH_MARGIN && b[2] <= 404 - PATCH_MARGIN &&
+               b[1] >= bakeryBeamBottom(cx) + PATCH_MARGIN && b[3] <= groundY(cx) - 12;
+      },
+      avoid: [[92, 215, 178, 372], [203, 298, 277, 380], [267, 253, 409, 380]]
+    });
+  }
+  return _bakeryPatches;
+}
+
+// 风车一层的暖灰墙：左右立柱里沿之间、斜长条下方、石脚之上；避开门
+function millPatches() {
+  if (!_millPatches) {
+    _millPatches = buildPatches({
+      x0: 620, x1: millX(640), y0: 206, y1: 380, count: 6, seed: 520,
+      inside: function (b) {
+        var cx = (b[0] + b[2]) / 2, xl = millLeftPostInnerX(b[3]), xr = millX(640) - MILL_POST_T;
+        return b[0] >= xl + PATCH_MARGIN && b[2] <= xr - PATCH_MARGIN &&
+               b[1] >= millBraceY(cx) + MILL_BRACE_T + PATCH_MARGIN &&
+               b[3] <= Math.min(groundY(cx) - 12, millY(300) - 5);
+      },
+      avoid: [[669, 296, 741, 380]]
+    });
+  }
+  return _millPatches;
+}
+
+function drawWallPatches(list) {
+  noStroke();
+  for (var i = 0; i < list.length; i++) {
+    var c = PATCH_COLORS[i % 2];
+    fill(c[0], c[1], c[2]);
+    rect(list[i][0], list[i][1], list[i][2], list[i][2]);
+  }
+}
+
+// ---------------- 木纹 ----------------
+// 大块的木头上顺着长边画几道深浅棕色的断续细线，看着像木头的纹理。
+// 纹路是按"木头的编号"算出来的（grainRand），每一帧都一样，不会闪。
+var GRAIN_DARK  = [92, 58, 36];     // 深的那道（比 TIMBER 深两档）
+var GRAIN_LIGHT = [150, 104, 68];   // 浅的那道（比 TIMBER 浅一档）
+
+function grainRand(i) {
+  var s = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+// 一块木头的纹路线段（本地坐标：u 顺着长边 0~L，v 垂直于长边 0~Wd，v 大 = 靠上沿）：
+//   排 rows 行，每行的高度略有偏差；每行断成几截，长度和空隙都不等长；深浅交替。
+//   pad    = 两端各留出的空白（默认 1）
+//   Wd2    = 另一端的宽度（默认和 Wd 相同；一头粗一头细的木头，纹路跟着收窄）
+//   slant0 / slant1 = 两端斜切时上沿比下沿短多少：靠上的行两端要多留空，不然会伸到斜口外面
+function grainSegments(L, Wd, rows, seed, pad, Wd2, slant0, slant1) {
+  var segs = [];
+  if (!pad) pad = 1;
+  if (Wd2 === undefined) Wd2 = Wd;
+  if (!slant0) slant0 = 0;
+  if (!slant1) slant1 = 0;
+  var R = function (k) { return grainRand(seed * 97.3 + k); };
+  var vAt = function (v, u) { return v * (Wd + (Wd2 - Wd) * u / L) / Wd; };
+  for (var r = 0; r < rows; r++) {
+    var v = (r + 0.5) * Wd / rows + (R(r * 11 + 1) - 0.5) * (Wd / rows) * 0.6;
+    var u0 = pad + slant0 * v / Wd, u1 = L - pad - slant1 * v / Wd;   // 这一行可用的范围
+    var room = u1 - u0;
+    if (room < 3) continue;
+    var u = u0 + R(r * 11 + 2) * room * 0.2;
+    var k = 0;
+    while (u < u1 - 1 && k < 5) {
+      var len = 3 + R(r * 11 + 3 + k) * room * 0.26;
+      var u2 = Math.min(u1, u + len);
+      if (u2 - u >= 1.5) segs.push([u, vAt(v, u), u2, vAt(v, u2), (r + k) % 2 === 0]);
+      u = u2 + 1.5 + R(r * 11 + 4 + k) * room * 0.1;
+      k++;
+    }
+  }
+  return segs;
+}
+
+// 把多边形的轮廓描到 canvas 路径上（裁剪用）
+function tracePoly(ctx, pts) {
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+}
+
+// 给一块木头画木纹：先用 trace(ctx) 把木头的轮廓裁剪出来，再把 frames 里每一组纹路画进去。
+//   每组：{ ox, oy, ax, ay, lx, ly, L, Wd, rows, seed } —— 原点、顺着长边的单位向量、
+//         垂直于长边的单位向量（指向木头内部）、长度、宽度、行数、编号
+// 环境不支持多边形裁剪时干脆不画（否则细线会画到木头外面）。
+// 用 push/pop 把裁剪和描边设置一起收起来：画完之后填色、描边都和进来之前一样。
+function drawWoodGrain(trace, frames) {
+  var ctx = (typeof drawingContext !== "undefined" && drawingContext) ? drawingContext : null;
+  if (!ctx || typeof ctx.clip !== "function" || typeof ctx.lineTo !== "function") return;
+  push();
+  ctx.beginPath();
+  trace(ctx);
+  ctx.clip();
+  noFill();
+  strokeWeight(1);
+  for (var f = 0; f < frames.length; f++) {
+    var F = frames[f];
+    var segs = grainSegments(F.L, F.Wd, F.rows, F.seed, F.pad, F.Wd2, F.slant0, F.slant1);
+    for (var i = 0; i < segs.length; i++) {
+    var s = segs[i];
+    var c = (F.light || s[4]) ? GRAIN_LIGHT : GRAIN_DARK;     // light = 这块木头只要浅色纹路
+    stroke(c[0], c[1], c[2]);
+      line(F.ox + F.ax * s[0] + F.lx * s[1], F.oy + F.ay * s[0] + F.ly * s[1],
+           F.ox + F.ax * s[2] + F.lx * s[3], F.oy + F.ay * s[2] + F.ly * s[3]);
+    }
+  }
+  pop();
+}
+
+// 给刚画完的矩形木头补木纹（长边当轴；宽 14px 以上排 4 行、9px 以上 3 行，否则 2 行）
+//   light = true 时只画浅色的纹路（一层两根贴边立柱：用户要的是"浅色不规则条纹"）
+function woodRectGrain(x, y, w, h, seed, light) {
+  var vert = h >= w;
+  var Wd = vert ? w : h, L = vert ? h : w;
+  var rows = Wd >= 14 ? 4 : (Wd >= 9 ? 3 : 2);
+  drawWoodGrain(function (ctx) { ctx.rect(x, y, w, h); },
+    [vert ? { ox: x, oy: y, ax: 0, ay: 1, lx: 1, ly: 0, L: L, Wd: Wd, rows: rows, seed: seed, light: light }
+          : { ox: x, oy: y, ax: 1, ay: 0, lx: 0, ly: 1, L: L, Wd: Wd, rows: rows, seed: seed, light: light }]);
+}
+
+// 木框架构：德国半木结构（Fachwerk）那种"梁柱刷在灰泥墙上"的装饰，构图照原作的山墙：
+//   线上（白色山墙）：
+//     - 中柱：屋脊正下方 -> 木梁
+//     - 横梁：厚 10px，不水平 —— 从左往右稍微抬高 9px（见 RAIL_SLOPE），两端一直伸进檐下棕色木条里
+//     - 两根梁端柱：横梁左端、中柱右侧各一根，从横梁落到木梁
+//     - 两根直撑：从梁端柱顶（横梁下沿）直着斜到中柱脚
+//       （原来是两根弯的弧形撑，用户觉得怪，改成了直的 —— 别再改回去）
+//     - 横梁上方两根短竖枨（顶着屋坡）；左侧外间一根竖枨；右侧一根竖枨
+//     - 中柱两侧的斜三角里各留一块白，不加东西（原作左上是一扇小窗，这里没加）
+//   线下（一层）：立柱，和木梁齐平
+// 木色和窗框、门框同一个色，画在墙之后、门窗之前，所以门窗会压在梁上。
+// 山墙里的每根木头（和分界线上的木梁、檐下木条）都带木纹（见 drawWoodGrain）。
+var TIMBER = [121, 79, 50];
+var RAIL_T = 10;                                   // 横梁厚度
+var RAIL_TOP_MID = 165;                             // 横梁上沿在中柱 (x=246) 处的 y
+var RAIL_SLOPE = -9 / (420 - 163);                 // 横梁的斜率：从左梁端柱到右檐一共抬高 9px（约 2°）
+function railTop(x) { return RAIL_TOP_MID + (x - 246) * RAIL_SLOPE; }
+
+function drawBakeryTimber() {
+  var W = 6;                         // 梁宽
+  var mid = 246;                     // 中柱 = 屋脊的 x
+  noStroke();
+  fill(TIMBER[0], TIMBER[1], TIMBER[2]);
+
+  // 屋坡在 x 处的 y（檐板压在上面，梁柱的端头藏进檐板里）
+  function roofY(x) {
+    if (x <= 161) return 241 - (x - 64) * 90 / 97;
+    if (x <= mid) return 151 - (x - 161) * 61 / 85;
+    return 90 + (x - mid) * 107 / 174;
+  }
+  // 在 lo~hi 之间找屋坡线和横梁某条边的交点（二分）
+  function meetX(lo, hi, f) {
+    for (var i = 0; i < 40; i++) {
+      var m = (lo + hi) / 2;
+      if ((f(lo) > 0) === (f(m) > 0)) lo = m; else hi = m;
+    }
+    return (lo + hi) / 2;
+  }
+
+  // ---- 白色山墙 ----
+  rect(mid - W / 2, 93, W, bakeryDivY(mid) - 93);                 // 中柱
+  woodRectGrain(mid - W / 2, 93, W, bakeryDivY(mid) - 93, 1);
+
+  // 横梁：左右两端一直伸进檐下的棕色木条里。两头的斜边顺着屋坡线走、埋在木条下面，
+  // 露出来的部分正好从木条内沿起步（木条和檐板是后画的，会盖住伸进去的那截）
+  var xTL = meetX(64, mid, function (x) { return roofY(x) - railTop(x); });
+  var xTR = meetX(mid, 420, function (x) { return roofY(x) - railTop(x); });
+  var xBR = meetX(mid, 420, function (x) { return roofY(x) - railTop(x) - RAIL_T; });
+  var xBL = meetX(64, mid, function (x) { return roofY(x) - railTop(x) - RAIL_T; });
+  var rail = [
+    { x: xTL, y: railTop(xTL) }, { x: xTR, y: railTop(xTR) },
+    { x: xBR, y: railTop(xBR) + RAIL_T }, { x: xBL, y: railTop(xBL) + RAIL_T }
+  ];
+  quad(rail[0].x, rail[0].y, rail[1].x, rail[1].y, rail[2].x, rail[2].y, rail[3].x, rail[3].y);
+  var rn = Math.sqrt(1 + RAIL_SLOPE * RAIL_SLOPE);
+  drawWoodGrain(function (ctx) {
+    tracePoly(ctx, [[rail[0].x, rail[0].y], [rail[1].x, rail[1].y], [rail[2].x, rail[2].y], [rail[3].x, rail[3].y]]);
+  }, [{ ox: rail[3].x, oy: rail[3].y, ax: 1 / rn, ay: RAIL_SLOPE / rn, lx: RAIL_SLOPE / rn, ly: -1 / rn,
+        L: (rail[2].x - rail[3].x) * rn, Wd: RAIL_T, rows: 3, seed: 2,
+        slant0: rail[0].x - rail[3].x, slant1: rail[2].x - rail[1].x }]);   // 两头的斜口：上沿比下沿短
+
+  // 从横梁落到木梁的三根竖枨：两根梁端柱（163、315）+ 右侧一根（359）。上端插进横梁 1px，不留缝
+  var posts = [[163, 3], [315, 4], [359, 5]];
+  for (var p = 0; p < posts.length; p++) {
+    var px = posts[p][0], py = railTop(px + W / 2) + 1, ph = bakeryDivY(px + W / 2) - py;
+    rect(px, py, W, ph);
+    woodRectGrain(px, py, W, ph, posts[p][1]);
+  }
+  // 横梁上方的短竖枨（左、右）：顶着屋坡，下端插进横梁 1px
+  var shorts = [[199, 6], [289, 8]];
+  for (var s = 0; s < shorts.length; s++) {
+    var sx = shorts[s][0], sy = roofY(sx + W / 2) + 1, sh = railTop(sx + W / 2) - sy + 1;
+    rect(sx, sy, W, sh);
+    woodRectGrain(sx, sy, W, sh, shorts[s][1]);
+  }
+  var ox = 125, oy = roofY(128) + 1, oh = bakeryDivY(128) - roofY(128) - 1;
+  rect(ox, oy, W, oh);                                             // 左外间的竖枨
+  woodRectGrain(ox, oy, W, oh, 9);
+  // （左外间原来还有一根 y=196 的矮横梁：横梁加厚到 180 之后两根横杠离得太近，去掉了）
+
+  // 两根直撑：从梁端柱顶（横梁下沿）直着斜到中柱脚
+  var footY = bakeryDivY(mid) - 1;
+  var braces = [
+    [[169, railTop(169) + RAIL_T - 1], [245, footY], 11],
+    [[315, railTop(315) + RAIL_T - 1], [247, footY], 12]
+  ];
+  for (var b = 0; b < braces.length; b++) {
+    var A = braces[b][0], B = braces[b][1];
+    var bl = Math.sqrt((B[0] - A[0]) * (B[0] - A[0]) + (B[1] - A[1]) * (B[1] - A[1]));
+    var ux = (B[0] - A[0]) / bl, uy = (B[1] - A[1]) / bl;     // 顺着撑的方向
+    var nx = -uy, ny = ux;                                    // 垂直于撑
+    var corners = [
+      [A[0] + nx * W / 2, A[1] + ny * W / 2], [B[0] + nx * W / 2, B[1] + ny * W / 2],
+      [B[0] - nx * W / 2, B[1] - ny * W / 2], [A[0] - nx * W / 2, A[1] - ny * W / 2]
+    ];
+    quad(corners[0][0], corners[0][1], corners[1][0], corners[1][1], corners[2][0], corners[2][1], corners[3][0], corners[3][1]);
+    drawWoodGrain(function (ctx) { tracePoly(ctx, corners); },
+      [{ ox: corners[0][0], oy: corners[0][1], ax: ux, ay: uy, lx: -nx, ly: -ny, L: bl, Wd: W, rows: 2, seed: braces[b][2] }]);
+  }
+
+  // ---- 木梁（压在分界线上）----
+  drawBakeryBeam(BAKERY_DIV.x0, BAKERY_DIV.x1);
+
+  // ---- 一层的立柱：从木梁底一直落到地面曲线 ----
+  // （窗/门之间原来还有一根 6px 的立柱 x=191：用户要求去掉，一层只留两端贴边的两根）
+  var EW = 16;                                           // 贴边立柱宽度（左右两根一样宽）
+  // 贴边立柱：左墙从分界线起，落到地面曲线（80~96，和右边那根 404~420 等宽）
+  // 两根贴边立柱只画浅色的不规则木纹（用户要求；山墙上的梁柱是深浅交替的）
+  var lp = { x: 80, y: BAKERY_DIV.y0, h: groundY(80 + EW / 2) - BAKERY_DIV.y0 };
+  rect(lp.x, lp.y, EW, lp.h);
+  woodRectGrain(lp.x, lp.y, EW, lp.h, 41, true);
+  // 右墙边的立柱：原来橱窗右边一根 6px、贴墙边一根 6px，中间露 4px 墙色；
+  // 现在并成一根 16px 宽的实心木柱（404~420），从木梁底一直落到地面曲线
+  var rp = { x: 420 - EW, y: bakeryBeamBottom(420 - EW) - 1 };
+  rp.h = groundY(420 - EW / 2) - rp.y + 1;
+  rect(rp.x, rp.y, EW, rp.h);
+  woodRectGrain(rp.x, rp.y, EW, rp.h, 42, true);
+}
+
+// 屋顶折线上第 i 个顶点"往墙里"的方向：单位距离的偏移向量（乘以距离就是偏移量）
+// 两个端点就是相邻那段的法线；中间折点取两边法线的角平分线，并按夹角放大，
+// 这样相邻两段的偏移线正好交在这一点上（斜接），折点处不裂缝
+function roofInward(pts, i) {
+  function normal(a, b) {             // a -> b 这段屋坡的法线，指向墙内（右下方）
+    var len = Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+    return { x: -(b.y - a.y) / len, y: (b.x - a.x) / len };
+  }
+  var n1 = i > 0 ? normal(pts[i - 1], pts[i]) : null;
+  var n2 = i < pts.length - 1 ? normal(pts[i], pts[i + 1]) : null;
+  if (!n1) return n2;
+  if (!n2) return n1;
+  var bx = n1.x + n2.x, by = n1.y + n2.y;
+  var bl = Math.sqrt(bx * bx + by * by);
+  bx /= bl; by /= bl;
+  var k = 1 / (bx * n1.x + by * n1.y);   // 角平分线比法线长 1/cos(半角)
+  return { x: bx * k, y: by * k };
+}
+
+// 黄色檐板下面的棕色木条：檐板是 9px 粗的描边（中心线两侧各 4.5px），
+// 这条木条从 4.5px 处（黄板的下沿）起，再往墙里 EAVE_WOOD_T px，整条紧贴着檐板
+var EAVE_WOOD_T = 7;
+function drawEaveBoard(p0, p1, p2, p3) {
+  var pts = [p0, p1, p2, p3];
+  var near = [], far = [];
+  for (var i = 0; i < pts.length; i++) {
+    var d = roofInward(pts, i);
+    near.push({ x: pts[i].x + d.x * 4.5, y: pts[i].y + d.y * 4.5 });
+    far.push({ x: pts[i].x + d.x * (4.5 + EAVE_WOOD_T), y: pts[i].y + d.y * (4.5 + EAVE_WOOD_T) });
+  }
+  fill(TIMBER[0], TIMBER[1], TIMBER[2]);
+  noStroke();
+  beginShape();
+  for (var j = 0; j < near.length; j++) vertex(near[j].x, near[j].y);
+  for (var k = far.length - 1; k >= 0; k--) vertex(far[k].x, far[k].y);
+  endShape(CLOSE);
+
+  // 木纹：整条木条裁一次，三段屋坡各自顺着坡向画
+  var outline = [];
+  for (var a = 0; a < near.length; a++) outline.push([near[a].x, near[a].y]);
+  for (var b = far.length - 1; b >= 0; b--) outline.push([far[b].x, far[b].y]);
+  var frames = [];
+  for (var s = 0; s < pts.length - 1; s++) {
+    var sx0 = near[s].x, sy0 = near[s].y, dx = near[s + 1].x - sx0, dy = near[s + 1].y - sy0;
+    var sl = Math.sqrt(dx * dx + dy * dy);
+    frames.push({ ox: sx0, oy: sy0, ax: dx / sl, ay: dy / sl, lx: (far[s].x - sx0) / EAVE_WOOD_T, ly: (far[s].y - sy0) / EAVE_WOOD_T,
+                  L: sl, Wd: EAVE_WOOD_T, rows: 2, seed: 20 + s, pad: 6 });   // 两端是斜接着的（屋脊处偏得最多），多留点空
+  }
+  drawWoodGrain(function (ctx) { tracePoly(ctx, outline); }, frames);
+}
+
+// 面包店：墙体 + 橱窗 + 悬挂的松饼招牌
 // 轮廓改成参考图左边那栋：正面是个大三角山墙（屋顶就是山墙本身），
 // 原来那顶红色三角屋顶去掉了 —— 墙往上收成一个尖，两条坡线压一道浅奶油色檐边
 function drawBakery() {
@@ -2953,10 +3415,10 @@ function drawBakery() {
 
   // 墙体 + 山墙：一个整体多边形
   // （地面左 -> 地面右 -> 右墙顶 -> 屋脊 -> 折角 -> 左檐尖 -> 檐底 -> 左墙）
-  fill(225, 200, 160);
+  // 颜色照原作：上半截是白灰泥墙（250,246,236），一层临街的墙稍深一档
+  fill(250, 246, 236);
   beginShape();
-  vertex(WALL_L, BASE_Y);
-  vertex(WALL_R, BASE_Y);
+  groundVertices(WALL_L, WALL_R);    // 底边顺着地面曲线走（见 groundY），从左墙脚到右墙脚
   vertex(EAVE_R.x, EAVE_R.y);
   vertex(RIDGE.x, RIDGE.y);
   vertex(CREASE.x, CREASE.y);
@@ -2964,10 +3426,26 @@ function drawBakery() {
   vertex(WALL_L, EAVE_L.y);   // 挑檐的下沿：从檐尖平着回到墙面
   endShape(CLOSE);
 
-  // 屋顶檐边（浅奶油色）：顺着同一条折线画，整条边就是屋顶唯一的痕迹
-  // 9px 粗 = 原作 7px * 1.307
+  // 一层的墙：暖灰一档。上沿 = 左檐角 -> 右檐角的直线（见 BAKERY_DIV）
+  fill(233, 218, 192);
+  beginShape();
+  vertex(BAKERY_DIV.x0, BAKERY_DIV.y0);
+  vertex(BAKERY_DIV.x1, BAKERY_DIV.y1);
+  groundVertices(WALL_R, WALL_L);
+  endShape(CLOSE);
+
+  // 一层暖灰墙上的紫灰色方形补丁（压在木框和门窗之下）
+  drawWallPatches(bakeryPatches());
+
+  // 木框架构（装饰）：压在墙上、门窗之下
+  drawBakeryTimber();
+
+  // 屋顶檐边（黄色檐板）：顺着同一条折线画，整条边就是屋顶唯一的痕迹
+  // 9px 粗 = 原作 7px * 1.307；颜色取原作那条奶油黄（243,222,150）
+  // 先画紧贴在黄板内侧的棕色木条（见 drawEaveBoard），再画黄板压在上沿上，两条边严丝合缝
+  drawEaveBoard(EAVE_L, CREASE, RIDGE, EAVE_R);
   noFill();
-  stroke(247, 236, 205);
+  stroke(243, 222, 150);
   strokeWeight(9);
   strokeJoin(ROUND);
   beginShape();
@@ -2981,40 +3459,150 @@ function drawBakery() {
   // 最左边屋檐下那块竖直悬挂的松饼招牌
   drawHangingSign();
 
-  // 右边的小窗户（原有样式保留）
-  fill(140, 190, 220);
-  rect(340, 240, 50, 40);
-  stroke(90, 60, 40);
-  strokeWeight(2);
-  line(365, 240, 365, 280);
-  line(340, 260, 390, 260);
-  noStroke();
+  // 原来这里门右边有一扇 340,240,50,40 的浅蓝小窗，已去掉（纯装饰，无点击/碰撞）。
+  // DISP_GAP_TOP = 280 这个数当初是按它的底边定的，现在只当作橱窗上沿的留白值，逻辑不变。
 
   // 门右边的蓝色玻璃橱窗（新增：高脚托盘 + 三层蛋糕剪影，纯装饰）
   drawDisplayWindow();
 
+  // 橱窗的棚顶在 drawGame 里画（要压在蛋糕和反光之上，见 drawDisplayAwning）
+
   // 开着的窗户（新增：厨师放派的窗口）
   drawOpenWindow();
 
-  // 招牌
-  fill(250, 245, 230);
-  rect(190, 205, 120, 26);
-  fill(200, 150, 90);
-  ellipse(250, 218, 34, 16);
+  // 原来这里山墙下还有一块 190,205,120,26 的奶油色匾（中间一个棕色椭圆），
+  // 贴在白色山墙和一层暖灰墙的交界上，已去掉。
+}
+
+// ---------------- 橱窗上方的棚顶 ----------------
+// 从橱窗顶上垂下来的一块遮阳棚：粉色布面 + 桃红色波点，整体用白线勾边。
+//   棚面：上窄下宽的梯形（像从墙上往外探出来，越靠外越宽）
+//   垂幔：棚面下沿垂下来的一条，下摆是一排半圆 —— 波浪形
+// 范围（按橱窗外框算，见 makeAwning）：
+//   左右离橱窗外框等宽（各宽出 AWNING_MARGIN）；右端正好贴着右墙的木柱（x=404）
+//   上下：棚顶自己的一半盖在橱窗上（AWNING_OVERLAP = 0.5）——
+//         棚顶整高 = 棚面 32 + 波浪 9 = 41，上沿在橱窗外框顶上方 20.5，波浪下尖伸到外框顶下方 20.5。
+//         （不是"盖住橱窗的一半高"：那样整个蛋糕都会被挡住）
+//   棚顶画在橱窗之后（蛋糕、反光之上），被盖住的那一截橱窗是真的看不见
+var AWNING_MARGIN  = 9;    // 棚顶左右比橱窗外框各宽出多少
+var AWNING_H       = 32;   // 棚面高（上沿到垂幔起折线）
+var AWNING_WAVE_H  = 9;    // 垂幔的波浪往下垂多少
+var AWNING_OVERLAP = 0.5;  // 棚顶自己有多高的一截盖在橱窗上（占棚顶整高的比例）
+var AWNING_FRAME   = 5;    // 橱窗外框比玻璃大一圈的量（和 drawDisplayWindow 里的 5 一致）
+function makeAwning() {
+  var fx0 = displayWindow.x - AWNING_FRAME, fx1 = displayWindow.x + displayWindow.w + AWNING_FRAME;
+  var fy0 = displayWindow.y - AWNING_FRAME;                 // 橱窗外框顶
+  var waveH = AWNING_WAVE_H;
+  var total = waveH + AWNING_H;                              // 棚顶整高
+  var bottom = fy0 + total * AWNING_OVERLAP;                 // 波浪下尖
+  return {
+    x0: fx0 - AWNING_MARGIN, x1: fx1 + AWNING_MARGIN,   // 棚面下沿（= 垂幔起折线）的左右端
+    inset: 7,            // 上沿比下沿每边收进去多少（梯形的斜边）
+    topY: bottom - total,                                 // 上沿
+    valY: bottom - waveH,                                 // 垂幔的起折线：棚面到这里为止，往下是垂幔
+    waveH: waveH,        // 每个波浪往下垂多少
+    waves: 6             // 波浪的个数
+  };
+}
+var AWNING = makeAwning();
+var AWNING_PINK  = [243, 150, 190];   // 布面的粉
+var AWNING_DOT   = [238, 100, 132];   // 波点的桃红
+var AWNING_SEAM  = [216, 118, 162];   // 棚面和垂幔之间那道折痕（深一档的粉）
+var AWNING_EDGE  = [255, 255, 255];  // 勾边的白
+var AWNING_EDGE_W = 2;
+var AWNING_DOT_D = 4.6;               // 波点直径（棚面上和垂幔里一样大）
+
+// 棚面在高度 y 处的左沿 / 右沿（梯形的两条斜边）
+function awningLeftAt(y)  { return AWNING.x0 + AWNING.inset * (AWNING.valY - y) / (AWNING.valY - AWNING.topY); }
+function awningRightAt(y) { return AWNING.x1 - AWNING.inset * (AWNING.valY - y) / (AWNING.valY - AWNING.topY); }
+
+// 波点（桃红小圆）的位置：棚面上三排交错的小圆（都留在梯形里面），垂幔每个波浪里再一个；
+// 全部一样大（AWNING_DOT_D）
+function awningDots() {
+  var dots = [];
+  var D = AWNING_DOT_D, M = 1.5;               // 小圆直径 / 离布边至少留的空
+  var rows = [AWNING.topY + 7, AWNING.topY + 16, AWNING.topY + 25];
+  for (var r = 0; r < rows.length; r++) {
+    var y = rows[r];
+    var start = AWNING.x0 + (r % 2 === 0 ? 8 : 14.5);
+    for (var x = start; x <= AWNING.x1; x += 13) {
+      if (x - D / 2 >= awningLeftAt(y) + M && x + D / 2 <= awningRightAt(y) - M) {
+        dots.push([x, y, D]);
+      }
+    }
+  }
+  var sw = (AWNING.x1 - AWNING.x0) / AWNING.waves;   // 每个波浪多宽
+  for (var w = 0; w < AWNING.waves; w++) {
+    dots.push([AWNING.x0 + (w + 0.5) * sw, AWNING.valY + 3.2, D]);
+  }
+  return dots;
+}
+
+function drawDisplayAwning() {
+  var A = AWNING;
+  var sw = (A.x1 - A.x0) / A.waves;
+
+  // ---- 布面：棚面 + 垂幔，下摆是波浪，一个多边形一起填 ----
+  fill(AWNING_PINK[0], AWNING_PINK[1], AWNING_PINK[2]);
+  noStroke();
+  beginShape();
+  awningOutline();
+  endShape(CLOSE);
+
+  // ---- 桃红色波点 ----
+  fill(AWNING_DOT[0], AWNING_DOT[1], AWNING_DOT[2]);
+  var dots = awningDots();
+  for (var i = 0; i < dots.length; i++) {
+    circle(dots[i][0], dots[i][1], dots[i][2]);
+  }
+
+  // ---- 棚面和垂幔之间的折痕 ----
+  stroke(AWNING_SEAM[0], AWNING_SEAM[1], AWNING_SEAM[2]);
+  strokeWeight(1.5);
+  line(A.x0 + 1, A.valY, A.x1 - 1, A.valY);
+
+  // ---- 白线勾边：沿着整个外圈再描一遍（顶边 + 两条斜边 + 波浪下摆） ----
+  noFill();
+  stroke(AWNING_EDGE[0], AWNING_EDGE[1], AWNING_EDGE[2]);
+  strokeWeight(AWNING_EDGE_W);
+  strokeJoin(ROUND);
+  beginShape();
+  awningOutline();
+  endShape(CLOSE);
+  noStroke();
+}
+
+// 棚顶的外圈顶点（从左上角起，顺时针）：上沿 -> 右斜边 -> 右下角 -> 一排波浪（从右往左）-> 左下角
+//   波浪是往下半个椭圆：每个宽 sw、下垂 waveH；首尾两个波浪的端点正好就是两个下角
+function awningOutline() {
+  var A = AWNING;
+  var sw = (A.x1 - A.x0) / A.waves;
+  vertex(awningLeftAt(A.topY), A.topY);                  // 左上角
+  vertex(awningRightAt(A.topY), A.topY);                // 右上角
+  vertex(A.x1, A.valY);                                 // 右下角
+  for (var w = A.waves - 1; w >= 0; w--) {
+    var cx = A.x0 + (w + 0.5) * sw;
+    for (var k = 0; k <= 10; k++) {
+      var a = PI * k / 10;                              // 0 = 右端，PI/2 = 波谷，PI = 左端
+      vertex(cx + (sw / 2) * cos(a), A.valY + A.waveH * sin(a));
+    }
+  }
 }
 
 // 最左边屋檐下竖直悬挂的松饼招牌：
-// 一根从檐口挑出来的小横杆 + 两块吊牌挂绳 + 一块竖着的木板，板上画一只松饼
+// 一根从墙面挑出来的小横杆 + 两块吊牌挂绳 + 一块竖着的木板，板上画一只松饼
+// 位置：新檐尖升到 y=241（原来 230），挂杆必须整体下移才不压屋檐 ——
+//       挂杆 228 -> 282，牌面 246 -> 294（牌面 294~352，底边离地 28px）
 function drawHangingSign() {
-  var armY = 228;                    // 挂杆的高度（就是挑檐的下沿）
+  var armY = 282;                    // 挂杆的高度（在檐尖下方 41px，不再压住屋檐）
   var bx = 34, bw = 34;              // 招牌左沿 / 宽度（竖直的长方形）
-  var by = 246, bh = 58;             // 招牌上沿 / 高度
+  var by = 294, bh = 58;             // 招牌上沿 / 高度
 
-  // 挂杆：一小截深色木条，正好压在挑檐下沿上（招牌就从这里挂下来）
-  stroke(105, 72, 48);
-  strokeWeight(5);
-  line(bx + 4, armY, 76, armY);
+  // 挂杆：一小截深色木条，从墙面探出来。
+  // 右端正好收在左墙外沿 x=80 —— 不再伸进墙里（用 rect 而不是 line：line 的圆头会多探出 2.5px）
+  fill(105, 72, 48);
   noStroke();
+  rect(bx + 4, armY - 2.5, 80 - (bx + 4), 5);
 
   // 两根吊绳（从挂杆垂到招牌顶部）
   stroke(105, 72, 48);
@@ -3050,38 +3638,191 @@ function drawHangingSign() {
   circle(cx - 1, topY + 4, 2.2);
 }
 
-// 开着的窗户：深色洞口 + 向外张开的两扇窗板 + 窗台
+// 开着的窗户：深色洞口（上沿左低右高）+ 窗台。窗框在 drawOpenWindowFront 里、画在厨师之后。
+// 上窗框的两个端点高度：左 250、右 242（原来整条在 240）。整体降了几像素，
+// 左低右高差 8px（70px 宽上约 6.5°，只是"稍微"斜）。
+// 注意：openWindow.y 仍是 240，那是点击/裁剪用的逻辑矩形，没动。
+var WIN_TOP_L = 250;
+var WIN_TOP_R = 242;
+function winTopAt(x) { return WIN_TOP_L + (x - openWindow.x) * (WIN_TOP_R - WIN_TOP_L) / openWindow.w; }
+
+// 窗顶的格挡：一块浅青蓝色的挡板，棕色边框，上沿顺着斜窗框，盖住窗洞上五分之一的高度
+//   （窗洞可见高度：上沿中点 246 -> 窗台 340，共 94px，五分之一 = 19px）
+//   宽度比窗户每边宽 4px，和窗沿下面那个灰色长方体一样宽。画在窗框和厨师之上（见 drawOpenWindowFront）。
+var WIN_BAFFLE_W = openWindow.w + 8;                                              // 78
+var WIN_BAFFLE_H = 19;
+var WIN_BAFFLE_FRAME = 2;                                                         // 棕色边框的粗细
+var WIN_BAFFLE_FILL  = [176, 226, 236];   // 浅青蓝
+// 窗沿下面的灰色长方体：比窗户稍微宽一点，高度 12px，紧贴在窗沿 (340~350) 下面
+var SILL_BOX_W = WIN_BAFFLE_W;
+var SILL_BOX_H = 12;
+var SILL_BOX_Y = WINDOW_SILL_Y + 10;
+var SILL_BOX_GREY = [172, 172, 178];
+var SILL_BOX_DARK = [142, 142, 150];      // 长方体的底面（暗一档）
+
 function drawOpenWindow() {
-  // 深色的窗洞（里面是屋内，暗暗的）
+  // 深色的窗洞（里面是屋内，暗暗的）：上沿是斜的
   fill(60, 45, 35);
-  rect(openWindow.x, openWindow.y, openWindow.w, openWindow.h);
-
-  // 向外张开的两扇窗板（斜着的四边形，表示"开着"）
-  stroke(90, 60, 40);
-  strokeWeight(2);
-  fill(210, 180, 140);
-  // 左扇
-  quad(openWindow.x, openWindow.y + 4,
-       openWindow.x - 22, openWindow.y + 10,
-       openWindow.x - 22, openWindow.y + openWindow.h - 14,
-       openWindow.x, openWindow.y + openWindow.h - 4);
-  // 右扇
-  quad(openWindow.x + openWindow.w, openWindow.y + 4,
-       openWindow.x + openWindow.w + 22, openWindow.y + 10,
-       openWindow.x + openWindow.w + 22, openWindow.y + openWindow.h - 14,
-       openWindow.x + openWindow.w, openWindow.y + openWindow.h - 4);
-  noStroke();
-
-  // 窗框
-  noFill();
-  stroke(120, 85, 55);
-  strokeWeight(3);
-  rect(openWindow.x, openWindow.y, openWindow.w, openWindow.h);
-  noStroke();
+  beginShape();
+  vertex(openWindow.x, WIN_TOP_L);
+  vertex(openWindow.x + openWindow.w, WIN_TOP_R);
+  vertex(openWindow.x + openWindow.w, openWindow.y + openWindow.h);
+  vertex(openWindow.x, openWindow.y + openWindow.h);
+  endShape(CLOSE);
 
   // 窗台（派会放在这里）
   fill(150, 110, 70);
   rect(openWindow.x - 6, WINDOW_SILL_Y, openWindow.w + 12, 10);
+
+  // 窗沿下面的灰色长方体
+  var bx = WINDOW_CX - SILL_BOX_W / 2;
+  fill(SILL_BOX_GREY[0], SILL_BOX_GREY[1], SILL_BOX_GREY[2]);
+  rect(bx, SILL_BOX_Y, SILL_BOX_W, SILL_BOX_H);
+  fill(SILL_BOX_DARK[0], SILL_BOX_DARK[1], SILL_BOX_DARK[2]);
+  rect(bx, SILL_BOX_Y + SILL_BOX_H - 3, SILL_BOX_W, 3);
+}
+
+// 窗框的前半部分：在 drawGame 里排在 drawBaker() 之后。
+// 厨师是裁剪到一个直的矩形里画的，上沿斜下去之后，他的帽子会从斜线上方漏出来一截，
+// 所以这里先用墙色把斜线之上的那个楔形盖掉，再画窗框压在上面。
+function drawOpenWindowFront() {
+  var x = openWindow.x, w = openWindow.w;
+
+  // 厨师是裁剪到 y>=240 的矩形里画的，而木梁的底边在窗口这段是 y=244~233，
+  // 会和他的裁剪区重叠两三像素 —— 先把这一段木梁重画一遍盖掉，再补下面的楔形
+  drawBakeryBeam(x - 3, x + w + 3);
+
+  // 木梁底 -> 斜窗框之间的楔形：墙色
+  fill(233, 218, 192);
+  beginShape();
+  vertex(x - 3, bakeryBeamBottom(x - 3));
+  vertex(x + w + 3, bakeryBeamBottom(x + w + 3));
+  vertex(x + w + 3, WIN_TOP_R);
+  vertex(x, WIN_TOP_L);
+  endShape(CLOSE);
+
+  // 窗框：两根竖边 + 一根斜的上边（木色，和梁柱同一个色）
+  stroke(TIMBER[0], TIMBER[1], TIMBER[2]);
+  strokeWeight(4);
+  line(x, WIN_TOP_L, x, WINDOW_SILL_Y);
+  line(x + w, WIN_TOP_R, x + w, WINDOW_SILL_Y);
+  line(x - 2, WIN_TOP_L, x + w + 2, WIN_TOP_R);
+  noStroke();
+
+  // 窗顶的格挡：先画棕色边框那一块（上沿和斜窗框的中线重合，和窗框同色、接成一体；
+  //   从窗框内沿往下盖住 WIN_BAFFLE_H 高），再在里面填浅青蓝色，四周留出边框
+  var bx0 = WINDOW_CX - WIN_BAFFLE_W / 2, bx1 = WINDOW_CX + WIN_BAFFLE_W / 2;
+  var t0 = winTopAt(bx0), t1 = winTopAt(bx1), f = WIN_BAFFLE_FRAME;
+  fill(TIMBER[0], TIMBER[1], TIMBER[2]);
+  quad(bx0, t0, bx1, t1, bx1, t1 + WIN_BAFFLE_H + f, bx0, t0 + WIN_BAFFLE_H + f);
+  fill(WIN_BAFFLE_FILL[0], WIN_BAFFLE_FILL[1], WIN_BAFFLE_FILL[2]);
+  var fx0 = bx0 + f, fx1 = bx1 - f, ft0 = winTopAt(fx0) + f, ft1 = winTopAt(fx1) + f;
+  quad(fx0, ft0, fx1, ft1, fx1, ft1 + WIN_BAFFLE_H - f, fx0, ft0 + WIN_BAFFLE_H - f);
+}
+
+// 橱窗玻璃上的浅蓝色反光：四条不等宽的斜线（照原作左边房子橱窗的斜向反光），从玻璃顶端一直画到底端。
+//   排布：左边两条近、右边两条近、中间的间隔略大；线宽和间隔都不一样宽。
+// 颜色：我们的玻璃是深蓝底，所以反光画成浅蓝。
+// 范围：四条斜线的四个顶点本身就全部落在深蓝玻璃矩形（displayWindow 往里收 GLASS_PAD）之内；
+//       外面再套一层裁剪（又往里收 0.5px）做双保险 —— 一点都不会越到浅蓝边和木框上。
+var GLASS_PAD = 4;                  // 深蓝玻璃比整块橱窗四周各小 4px（外面一圈浅蓝边）
+var GLASS_LEAN = 0.3;               // 斜线的倾斜度：dx / dy（约 17°）—— 玻璃 70px 高，底端比顶端右移 21px
+var GLASS_REFLECT = [125, 175, 220]; // 反光的浅蓝
+var GLASS_LINE_ALPHA = 140;         // 斜线的透明度（玻璃上的那一层）
+var GLASS_LINE_ALPHA_CAKE = 55;    // 斜线扫到蛋糕上的透明度：比玻璃上的深一档，但比蛋糕浅
+var GLASS_LINE_INSET = 1;           // 斜线上下各离玻璃边 1px，不贴边
+var GLASS_LINES = [                 // 每条线：x = 顶端处的左沿（玻璃内坐标），w = 线宽
+  { x: 10, w: 7 },                  // 左 1
+  { x: 22, w: 5 },                  // 左 2（和左 1 隔 5）
+  { x: 42, w: 9 },                  // 右 1（和左 2 隔 15，中间的大间隔）
+  { x: 57, w: 6 }                   // 右 2（和右 1 隔 6）
+];
+function drawDisplayGlassReflection() {
+  var gx = displayWindow.x + GLASS_PAD, gy = displayWindow.y + GLASS_PAD;
+  var gw = displayWindow.w - GLASS_PAD * 2, gh = displayWindow.h - GLASS_PAD * 2;
+
+  var ctx = (typeof drawingContext !== "undefined" && drawingContext) ? drawingContext : null;
+  var clipped = false;
+  if (ctx && typeof ctx.clip === "function") {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(gx + 0.5, gy + 0.5, gw - 1, gh - 1);
+    ctx.clip();
+    clipped = true;
+  }
+
+  noStroke();
+  fill(GLASS_REFLECT[0], GLASS_REFLECT[1], GLASS_REFLECT[2], GLASS_LINE_ALPHA);
+  drawGlassLineQuads(gx, gy, gw, gh);
+
+  if (clipped) ctx.restore();
+}
+
+// 把四条斜线画出来（当前 fill / stroke），坐标都以深蓝玻璃矩形为准
+function drawGlassLineQuads(gx, gy, gw, gh) {
+  var y0 = gy + GLASS_LINE_INSET, y1 = gy + gh - GLASS_LINE_INSET;
+  var shift = GLASS_LEAN * (y1 - y0);       // 从顶端到底端，一共向右偏移多少
+  for (var i = 0; i < GLASS_LINES.length; i++) {
+    var ln = GLASS_LINES[i];
+    var xt = gx + ln.x;
+    var xb = gx + ln.x + shift;
+    quad(xt, y0, xt + ln.w, y0, xb + ln.w, y1, xb, y1);
+  }
+}
+
+// 斜线画到蛋糕上的那一段：颜色比玻璃上的深一档，但仍然比蛋糕浅
+// （隔着玻璃的反光扫过蛋糕，蛋糕上被扫到的地方略略发亮，不是整条线一样亮）
+// 做法：蛋糕画完之后，把同样四条线用更低的透明度再画一遍，裁剪在蛋糕剪影里
+//       —— 只有蛋糕上能被扫到，不会糊到旁边的玻璃上。
+// 环境不支持裁剪时干脆不画（否则低透明度的线会画到玻璃上，和底下那层叠成深色）。
+function drawDisplayCakeReflection() {
+  if (cake.stolen) return;
+  var ctx = (typeof drawingContext !== "undefined" && drawingContext) ? drawingContext : null;
+  if (!ctx || typeof ctx.clip !== "function") return;
+
+  var gx = displayWindow.x + GLASS_PAD, gy = displayWindow.y + GLASS_PAD;
+  var gw = displayWindow.w - GLASS_PAD * 2, gh = displayWindow.h - GLASS_PAD * 2;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(gx + 0.5, gy + 0.5, gw - 1, gh - 1);          // 先限定在玻璃里
+  var baseY = displayWindow.y + displayWindow.h - 12;
+  traceCakeSilhouette(ctx, DISP_CX, baseY - 22);          // 再限定在蛋糕剪影里
+  ctx.clip();
+
+  noStroke();
+  fill(GLASS_REFLECT[0], GLASS_REFLECT[1], GLASS_REFLECT[2], GLASS_LINE_ALPHA_CAKE);
+  drawGlassLineQuads(gx, gy, gw, gh);
+
+  ctx.restore();
+}
+
+// 把蛋糕剪影的轮廓（三层圆角矩形 + 糖霜小圆 + 顶上的花）用 canvas 路径描一遍，
+// 只用来做裁剪，不填色 —— 和 drawCakeSilhouette 同一套几何
+function traceCakeSilhouette(ctx, cx, plateTopY) {
+  var g = cakeSilhouetteShapes(cx, plateTopY);
+  for (var i = 0; i < g.tiers.length; i++) {
+    var t = g.tiers[i];
+    traceRoundRect(ctx, t[0], t[1], t[2], t[3], 3);
+  }
+  if (typeof ctx.arc !== "function") return;
+  for (var k = 0; k < g.circles.length; k++) {
+    var c = g.circles[k];
+    ctx.moveTo(c[0] + c[2] / 2, c[1]);                   // 新的一段子路径（圆心右缘起笔）
+    ctx.arc(c[0], c[1], c[2] / 2, 0, Math.PI * 2);
+  }
+}
+
+// 圆角矩形路径（不依赖 ctx.roundRect）：中间两块方 + 四个角的整圆，叠起来正好是圆角矩形
+function traceRoundRect(ctx, x, y, w, h, r) {
+  ctx.rect(x + r, y, w - 2 * r, h);
+  ctx.rect(x, y + r, w, h - 2 * r);
+  if (typeof ctx.arc !== "function") return;
+  var cs = [[x + r, y + r], [x + w - r, y + r], [x + r, y + h - r], [x + w - r, y + h - r]];
+  for (var i = 0; i < cs.length; i++) {
+    ctx.moveTo(cs[i][0] + r, cs[i][1]);
+    ctx.arc(cs[i][0], cs[i][1], r, 0, Math.PI * 2);
+  }
 }
 
 // 蓝色玻璃橱窗的"壳体"：深木色外框 + 蓝玻璃 + 玻璃内部的阴影
@@ -3103,7 +3844,10 @@ function drawDisplayWindow() {
 
   // 玻璃内部的深蓝色背景（营造"阴影"氛围）
   fill(40, 60, 110);
-  rect(dx + 4, dy + 4, dw - 8, dh - 8);
+  rect(dx + GLASS_PAD, dy + GLASS_PAD, dw - GLASS_PAD * 2, dh - GLASS_PAD * 2);
+
+  // 深蓝玻璃上的浅蓝色宽反光（画在托盘和蛋糕剪影之前，蛋糕压在反光上面，和原作一样）
+  drawDisplayGlassReflection();
 
   // 玻璃外框描边
   noFill();
@@ -3144,6 +3888,25 @@ function drawDisplayCake() {
 //   cx       蛋糕中轴
 //   plateTopY 盘面（= 蛋糕底边）的 y
 function drawCakeSilhouette(cx, plateTopY) {
+  var g = cakeSilhouetteShapes(cx, plateTopY);
+
+  fill(22, 36, 78);
+  noStroke();
+
+  for (var i = 0; i < g.tiers.length; i++) {
+    var t = g.tiers[i];
+    rect(t[0], t[1], t[2], t[3], 3);
+  }
+  for (var k = 0; k < g.circles.length; k++) {
+    var c = g.circles[k];
+    circle(c[0], c[1], c[2]);
+  }
+}
+
+// 蛋糕剪影的几何（画剪影 drawCakeSilhouette 和描轮廓 traceCakeSilhouette 共用）
+//   tiers   三层圆角矩形：[左上 x, 左上 y, 宽, 高]
+//   circles 小圆：糖霜一排排的 + 顶上的花，[圆心 x, 圆心 y, 直径]
+function cakeSilhouetteShapes(cx, plateTopY) {
   var w1 = 50, h1 = 11;   // 底层
   var w2 = 38, h2 = 10;   // 中层
   var w3 = 26, h3 = 9;    // 顶层
@@ -3151,154 +3914,587 @@ function drawCakeSilhouette(cx, plateTopY) {
   var y2 = y1 - h2;          // 中层顶
   var y3 = y2 - h3;          // 顶层顶
 
-  fill(22, 36, 78);
-  noStroke();
-
-  // 三层（从下往上摞）
-  rect(cx - w1 / 2, y1, w1, h1, 3);
-  rect(cx - w2 / 2, y2, w2, h2, 3);
-  rect(cx - w3 / 2, y3, w3, h3, 3);
+  var tiers = [
+    [cx - w1 / 2, y1, w1, h1],
+    [cx - w2 / 2, y2, w2, h2],
+    [cx - w3 / 2, y3, w3, h3]
+  ];
 
   // 每层上沿的糖霜：一排小圆，圆心略低于上沿、冒出去一点点，
   // 剪影的外轮廓就成了一道细波浪边（和通关蛋糕上的裱花一一对应）
+  var circles = [];
   var dy = [y1, y2, y3];
   var dw = [w1, w2, w3];
   for (var t = 0; t < 3; t++) {
     for (var x = cx - dw[t] / 2 + 4; x <= cx + dw[t] / 2 - 4.001; x = x + 6.5) {
-      circle(x, dy[t] + 1.1, 4.6);
+      circles.push([x, dy[t] + 1.1, 4.6]);
     }
   }
 
   // 顶层的花（剪影里就是一个圆润的小凸起）
-  circle(cx, y3 - 2.5, 7);
+  circles.push([cx, y3 - 2.5, 7]);
+
+  return { tiers: tiers, circles: circles };
 }
 
-// 玻璃表面上的东西：反光斜线，以及"厨师在玻璃后面"时压的那层半透明蓝
-// （画在最上层，所以反光和蓝色都会盖在蛋糕与厨师之上，像真的隔着玻璃看）
+// 玻璃表面上的东西：只剩"小偷在屋里偷蛋糕"时压的那层半透明蓝（画在最上层，盖在蛋糕与小偷之上）
+//   厨师经过橱窗时【不】压罩层 —— 厨师一出现橱窗整体就变浅，看着像玻璃被换了一块；
+//   现在厨师直接画在深蓝玻璃上（裁剪到玻璃内，见 drawShopWindowBakerClipped），橱窗颜色始终不变。
+// 玻璃前面的一层。原来这里画两道浅蓝色斜条当反光，用户要求去掉
 function drawDisplayGlassFront() {
-  var dx = displayWindow.x;
-  var dy = displayWindow.y;
-
-  // 玻璃反光的斜线条（让玻璃更有质感）
-  stroke(210, 235, 255, 110);
-  strokeWeight(3);
-  line(dx + 14, dy + 8, dx + 4, dy + 34);
-  line(dx + 26, dy + 8, dx + 14, dy + 44);
-  noStroke();
-
-  // 有人躲在玻璃后面（厨师路过 / 小偷在偷蛋糕）：压一层半透明蓝，
-  // 让里面的人看起来确实隔着一层玻璃
-  if (isBakerBehindDisplay() || thief.inBakery) {
+  if (thief.inBakery) {
     fill(130, 190, 235, 80);
     rect(displayWindow.x, displayWindow.y, displayWindow.w, displayWindow.h);
   }
 }
 
 // 静态风车（小男孩的家）
-// 照着参考图右边那栋做：整体放大、底层和二层都拉宽；两侧轮廓都不是垂直的，
-// 而是往上越走越宽（老木屋那种"歪"）；屋顶是屋脊偏左的折线 —— 左坡短而陡、
-// 右坡长而缓，右端檐口还往下勾一小截。内部（门）不动。
-function drawWindmill() {
-  var JETTY_Y = 270;                  // 楼板线（二层挑出去的那条横线）
-  var EAVE_Y  = 170;                  // 檐口线
-  var RIDGE_X = 682, RIDGE_Y = 94;    // 屋脊：故意偏左，右边坡就长了
-
-  // 底层：落地 656~754，到楼板线外扩成 646~764（两侧都带点斜）
-  fill(210, 195, 170);
-  quad(656, 380, 754, 380, 764, JETTY_Y, 646, JETTY_Y);
-
-  // 二层：再从 618~792 起，到檐口外扩成 608~802
-  quad(618, JETTY_Y, 792, JETTY_Y, 802, EAVE_Y, 608, EAVE_Y);
-
-  // 楼板下沿：出挑那块的厚度（深一档的横带）
-  fill(186, 170, 146);
-  rect(618, JETTY_Y - 8, 174, 8);
-
-  // 山墙：檐口线以上到屋脊（和墙同色）
-  fill(210, 195, 170);
-  triangle(608, EAVE_Y, 802, EAVE_Y, RIDGE_X, RIDGE_Y);
-
-  // 红色檐边：一条折线（左坡 -> 屋脊 -> 右坡 -> 末端往下勾）
-  stroke(208, 92, 88);
-  strokeWeight(7);
-  line(600, 180, RIDGE_X, RIDGE_Y - 4);
-  line(RIDGE_X, RIDGE_Y - 4, 812, 172);
-  line(812, 172, 816, 186);
+// 照着原作 1:1 还原轮廓。量自原作截图（ref 像素）：
+//   左檐尖 (483,108)、屋脊 (589,62)、右檐尖 (670,116)（右端还往下勾一小截）
+//   二层墙 487~650（檐口 y≈95~116 -> 楼板 y=172）
+//   楼板/出挑 480~657 @ y=172~181（比二层两侧各宽 7px）
+//   一层 500~640（落地 490~638）、地面 y=305
+// 映射：缩放 1.307（和面包店同一比例），锚点 = 一层中轴 570 -> 门中轴 705，地面 305 -> 380
+//   X(rx) = 705 + (rx - 570) * 1.307
+//   Y(ry) = 380 - (305 - ry) * 1.307
+// 得到：一层 600~794、二层 596~810、楼板 587~819、屋脊 (730,62)、左檐 (591,123)、右檐 (836,133)
+// 门（690~720）仍在正中，位置一个像素都没动。
+// ---------------- 风车二层正中央的四格玻璃窗 ----------------
+// 位置：白色部分（二层墙 + 山墙）外接矩形 (X(487)~X(650), Y(62)~Y(172)）的正中央，
+//       坐标用和 drawWindmill 同一套换算算出来，房子以后挪位置/改大小窗会跟着走。
+var MILL_WIN_W = 44, MILL_WIN_H = 52;     // 窗的外框大小（含边框）
+var MILL_WIN_FRAME = 3;                   // 外框和十字窗棂的宽度
+var MILL_WIN_GLASS = [168, 212, 236];     // 玻璃的浅蓝
+var MILL_WIN_EDGE = [92, 58, 36];         // 窗外一圈深棕描边
+var MILL_WIN_DROP = 14;                   // 从正中央再往下挪多少
+function millWinRect() {
+  var x0 = 705 + (487 - 570) * 1.307, x1 = 705 + (650 - 570) * 1.307;    // = drawWindmill 的 X()
+  var y0 = 380 - (305 - 62) * 1.307, y1 = 380 - (305 - 172) * 1.307;     // = drawWindmill 的 Y()
+  return { x: (x0 + x1) / 2 - MILL_WIN_W / 2, y: (y0 + y1) / 2 - MILL_WIN_H / 2 + MILL_WIN_DROP };
+}
+function drawMillWindow() {
+  var r = millWinRect(), f = MILL_WIN_FRAME;
   noStroke();
-
-  // 风车叶片
-  var cx = 705;
-  var cy = 205;
-
-  stroke(90, 60, 40);
-  strokeWeight(4);
-  for (var i = 0; i < 4; i++) {
-    var a = i * HALF_PI + 0.4;
-    var len = 86;
-    line(cx, cy, cx + cos(a) * len, cy + sin(a) * len);
-    noStroke();
-    fill(230, 220, 200);
-    var ex = cx + cos(a) * len;
-    var ey = cy + sin(a) * len;
-    // 桨叶顺着叶片方向摆（以前是轴对齐的小方块，斜着看像贴上去的白纸片）
-    push();
-    translate(ex, ey);
-    rotate(a);
-    rect(-9, -4, 18, 8);
-    pop();
-    stroke(90, 60, 40);
-    strokeWeight(4);
+  fill(MILL_WIN_EDGE[0], MILL_WIN_EDGE[1], MILL_WIN_EDGE[2]);
+  rect(r.x - 1, r.y - 1, MILL_WIN_W + 2, MILL_WIN_H + 2);
+  fill(TIMBER[0], TIMBER[1], TIMBER[2]);                      // 边框 + 十字窗棂
+  rect(r.x, r.y, MILL_WIN_W, MILL_WIN_H);
+  if (millWindowOpen) {
+    // 打开的窗户：窗扇都推开，框里整块填黑（屋里的黑）；十字窗棂不画了
+    fill(MILL_WIN_DARK[0], MILL_WIN_DARK[1], MILL_WIN_DARK[2]);
+    rect(r.x + f, r.y + f, MILL_WIN_W - f * 2, MILL_WIN_H - f * 2);
+    return;
   }
-  noStroke();
-
-  fill(70, 50, 35);
-  circle(cx, cy, 12);
+  var pw = (MILL_WIN_W - f * 3) / 2, ph = (MILL_WIN_H - f * 3) / 2;   // 每格玻璃的大小
+  fill(MILL_WIN_GLASS[0], MILL_WIN_GLASS[1], MILL_WIN_GLASS[2]);
+  for (var i = 0; i < 2; i++) {
+    for (var j = 0; j < 2; j++) {
+      rect(r.x + f + i * (pw + f), r.y + f + j * (ph + f), pw, ph);
+    }
+  }
 }
 
-// 草丛：绿色的云朵形状（一排大小不一的圆当上沿 + 一条底带补实中间）
-// 画在小偷之后，所以站在草丛里的小偷只有头顶那一小撮露在外面。
-function drawBush() {
+// ---------------- 风车二层的窗户：点一下打开，再点放飞纸飞机（互动点，不影响剧情）----------------
+//   第一次点窗户：打开，窗里填黑。
+//   再点窗里的黑色：一架红色纸飞机从窗里飞出来 ——
+//     先绕着窗户螺旋转一圈（由慢到快再收慢，半径越转越大），
+//     再顺着抛物线滑翔落地：起点往上扬，到最高点最慢，然后越落越快（轻重缓急），
+//     落在两栋房子之间（草丛那一片），落地轻轻颠一下就停住。
+//   纸飞机飞着的时候再点窗户不会重新放；落地后再点可以再放一架（地上的那架让位）。
+var millWindowOpen = false;                 // 窗户开没开
+var MILL_WIN_DARK = [20, 20, 24];           // 打开后窗里的黑
+var PLANE_FILL = [236, 72, 72];             // 纸飞机的红
+var PLANE_EDGE = [156, 26, 34];             // 深红勾边
+var PLANE_FOLD = [190, 44, 50];             // 中间那道折痕
+var PLANE_SPIRAL_T = 1.4;                   // 螺旋转一圈用多久（秒）
+var PLANE_SPIRAL_R0 = 7, PLANE_SPIRAL_R1 = 48;   // 一圈从小圈转到大圈
+var PLANE_SPIRAL_SQUASH = 0.8;              // 圈在竖直方向压扁一点（像是斜着看的）
+var PLANE_SPIRAL_TH0 = 2.2;                 // 转到哪儿出圈：出口处切线朝左上
+var PLANE_SPIRAL_EASE = 0.6;                // 0~1：越大起步越慢、中间越快、出圈越慢
+var PLANE_GLIDE_T = 2.4;                    // 抛物线滑翔用多久（秒）
+var PLANE_GLIDE_VY0 = -95;                  // 出滑翔时竖直方向的速度（负 = 向上）
+var PLANE_LAND_X = 505;                    // 落点的 x（两栋房子之间，草丛那一片）
+var PLANE_SETTLE_T = 0.45;                  // 落地后颠一下用多久
+var PLANE_REST_ANG = Math.PI - 0.18;       // 停在地上时机头的朝向（朝左，机头微微扎地）
+var plane = { state: "none" };             // 纸飞机：none 没有 / fly 飞行中 / landed 落地
+
+function millWinCenter() {
+  var r = millWinRect();
+  return [r.x + MILL_WIN_W / 2, r.y + MILL_WIN_H / 2];
+}
+
+// 螺旋段：u = 0~1 的进度。位置 = 圆心 + 半径 * (cos θ, 压扁 * sin θ)，θ 和半径都随进度一起长。
+// 进度 s(u) = u - EASE * sin(2πu) / (2π)：两头慢、中间快（s'(0) = s'(1) = 1 - EASE，中间 1 + EASE）
+function planeSpiral(c, u) {
+  var s = u - PLANE_SPIRAL_EASE * Math.sin(2 * Math.PI * u) / (2 * Math.PI);
+  var th = PLANE_SPIRAL_TH0 - 2 * Math.PI + 2 * Math.PI * s;
+  var r = PLANE_SPIRAL_R0 + (PLANE_SPIRAL_R1 - PLANE_SPIRAL_R0) * s;
+  return [c[0] + r * Math.cos(th), c[1] + PLANE_SPIRAL_SQUASH * r * Math.sin(th)];
+}
+
+// 出圈时的位置和朝向（下一步滑翔从这儿接着走）
+function planeSpiralExit(c) {
+  return planeSpiral(c, 1);
+}
+
+function launchPlane() {
+  var c = millWinCenter(), P = planeSpiralExit(c);
+  plane.state = "fly";
+  plane.t0 = millis();
+  plane.c = c;
+  plane.p0 = P;
+  plane.land = [PLANE_LAND_X, groundY(PLANE_LAND_X) - 4];
+  plane.vx = (plane.land[0] - P[0]) / PLANE_GLIDE_T;                         // 水平方向匀速（滑翔）
+  // 竖直方向：先往上抛再落下，重力加速度按"正好 GLIDE_T 秒后落到落点"反推
+  plane.g = 2 * (plane.land[1] - P[1] - PLANE_GLIDE_VY0 * PLANE_GLIDE_T) / (PLANE_GLIDE_T * PLANE_GLIDE_T);
+  plane.trail = [];
+  plane.impactAng = Math.atan2(plane.vLandY(), plane.vx);
+}
+// 落地那一瞬竖直方向的速度
+plane.vLandY = function () { return PLANE_GLIDE_VY0 + plane.g * PLANE_GLIDE_T; };
+
+// 纸飞机在时刻 t（秒，从放出算起）的位置 [x, y]
+function planePos(t) {
+  var T1 = PLANE_SPIRAL_T, T2 = PLANE_GLIDE_T;
+  if (t <= T1) return planeSpiral(plane.c, Math.max(0, t) / T1);
+  if (t <= T1 + T2) {
+    var u = t - T1;
+    return [plane.p0[0] + plane.vx * u, plane.p0[1] + PLANE_GLIDE_VY0 * u + 0.5 * plane.g * u * u];
+  }
+  // 落地后：再往前蹭一小段，同时上下颠一下（越颠越小），然后停住
+  var v = Math.min(1, (t - T1 - T2) / PLANE_SETTLE_T);
+  var e = 1 - (1 - v) * (1 - v);                                           // 减速滑行
+  return [plane.land[0] + plane.vx * 0.12 * e, plane.land[1] - 7 * Math.sin(Math.PI * v) * (1 - v)];
+}
+
+// 时刻 t 的机头朝向：飞行中顺着速度方向（前后各取一点求方向），落地后逐渐转到停住的姿势
+function planeAngle(t) {
+  var T1 = PLANE_SPIRAL_T, T2 = PLANE_GLIDE_T, h = 0.012;
+  if (t <= T1) {
+    // 螺旋段：起点附近进度很慢，前后各取 1/200 圈来求方向，免得速度太小时方向乱跳
+    var u = Math.max(0, t) / T1, a = planeSpiral(plane.c, Math.max(0, u - 0.005)), b = planeSpiral(plane.c, Math.min(1, u + 0.005));
+    return Math.atan2(b[1] - a[1], b[0] - a[0]);
+  }
+  if (t <= T1 + T2) {
+    var u2 = t - T1;
+    return Math.atan2(PLANE_GLIDE_VY0 + plane.g * u2, plane.vx);
+  }
+  var v = Math.min(1, (t - T1 - T2) / PLANE_SETTLE_T), e = 1 - (1 - v) * (1 - v) * (1 - v);
+  return plane.impactAng + (PLANE_REST_ANG - plane.impactAng) * e;
+}
+
+function drawPaperPlane() {
+  if (plane.state === "none") return;
+  var T1 = PLANE_SPIRAL_T, T2 = PLANE_GLIDE_T;
+  var t = (millis() - plane.t0) / 1000;
+  if (t >= T1 + T2 + PLANE_SETTLE_T) plane.state = "landed";
+  var p = planePos(t), ang = planeAngle(t);
+
+  // 飞行轨迹：一条淡淡的红线，拖着尾巴（越来越淡），落地停稳 1 秒后消失
+  if (plane.state === "fly") {
+    plane.trail.push([p[0], p[1], t]);
+  }
+  if (plane.trail && plane.trail.length > 1 && t < T1 + T2 + PLANE_SETTLE_T + 1) {
+    noFill();
+    strokeJoin(ROUND);
+    var age = t - (T1 + T2 + PLANE_SETTLE_T);                              // 停稳之后多久
+    for (var i = 1; i < plane.trail.length; i++) {
+      var fade = age > 0 ? Math.max(0, 1 - age) : 1;                        // 停稳后整条淡出
+      stroke(PLANE_FILL[0], PLANE_FILL[1], PLANE_FILL[2], 70 * fade);
+      strokeWeight(1.2);
+      line(plane.trail[i - 1][0], plane.trail[i - 1][1], plane.trail[i][0], plane.trail[i][1]);
+    }
+    noStroke();
+  }
+
+  // 落地后贴着地面的一小片影子
+  if (plane.state !== "fly" || t > T1 + T2) {
+    noStroke();
+    fill(60, 50, 40, 60);
+    ellipse(p[0] - 2, groundY(p[0]) + 2, 24, 5);
+  }
+
+  // 纸飞机本体：红色，深红勾边，中间一道折痕。机头朝 +x（往右），再整体转到机头朝向
+  push();
+  translate(p[0], p[1]);
+  rotate(ang);
+  fill(PLANE_FILL[0], PLANE_FILL[1], PLANE_FILL[2]);
+  stroke(PLANE_EDGE[0], PLANE_EDGE[1], PLANE_EDGE[2]);
+  strokeWeight(1.5);
+  strokeJoin(ROUND);
+  beginShape();
+  vertex(14, 0);        // 机头
+  vertex(-10, 7);       // 机尾下角
+  vertex(-4, 1);        // 尾巴中间的凹口
+  vertex(-10, -6);      // 机尾上角
+  endShape(CLOSE);
+  stroke(PLANE_FOLD[0], PLANE_FOLD[1], PLANE_FOLD[2]);
+  strokeWeight(1);
+  line(14, 0, -4, 1);   // 折痕
+  pop();
   noStroke();
+}
+
+// 点风车二层的窗户：没开 -> 打开；开着 -> 放飞纸飞机
+function tryMillWindowClick(mx, my) {
+  var r = millWinRect();
+  if (mx < r.x || mx > r.x + MILL_WIN_W || my < r.y || my > r.y + MILL_WIN_H) return false;
+  if (!millWindowOpen) {
+    millWindowOpen = true;
+    showFeedback("窗户打开了！再点一下窗里的黑色，放飞纸飞机");
+    return true;
+  }
+  if (plane.state === "fly") {
+    showFeedback("纸飞机还在飞呢，等它落地再放一架");
+    return true;
+  }
+  launchPlane();
+  showFeedback("一架红色纸飞机从窗户里飞了出来！");
+  return true;
+}
+
+// ---------------- 风车的坐标换算（整个房子共用这一套）----------------
+// 房子是按一张 1.307 倍的图搭的：(rx, ry) 是原图上的坐标，换算到画布上。
+var MILL_SCALE = 1.307, MILL_AX = 570, MILL_AY = 305, MILL_CX0 = 705, MILL_BASE = 380;
+function millX(rx) { return MILL_CX0 + (rx - MILL_AX) * MILL_SCALE; }
+function millY(ry) { return MILL_BASE - (MILL_AY - ry) * MILL_SCALE; }
+
+// ---------------- 风车的木框架构 ----------------
+//   上面白色部分：沿五边形的边一整圈粗木框（两根斜的顺屋坡、左右两根竖的、底下一根横的）
+//   下面一层：左右两根贴边的粗立柱 + 门上方一根斜长条（不碰门）+ 斜条之上两根略微歪的竖枨
+// 每根木头都带木纹（drawWoodGrain），颜色和门窗框同一个木色。
+var MILL_RING_T = 10;     // 白色部分那一圈木框的厚度
+var MILL_POST_T = 11;     // 一层左右两根立柱的厚度
+var MILL_BRACE_T = 9;     // 斜长条的厚度
+var MILL_STUD_T = 7;      // 两根竖枨的厚度
+var MILL_ROOF_T = 9;      // 红色檐边的线宽
+var MILL_ROOF_HOOK = 8;   // 红色檐边右端往下勾多少（搭在右竖木框的顶端外侧）
+
+// 白色部分（二层墙 + 山墙）的五个角：左下 -> 左上 -> 屋脊 -> 右上 -> 右下
+function millGablePts() {
+  return [[millX(487), millY(172)], [millX(487), millY(108)], [millX(589), millY(62)], [millX(650), millY(116)], [millX(650), millY(172)]];
+}
+
+// 红色檐边的折线：顺着白色部分木框的两条斜边（左檐角 -> 屋脊 -> 右檐角），
+// 整条往外平移 (线宽/2 - 1)：红边整个在木框外侧，里侧贴着木框外沿（重叠 1px 防止抗锯齿露缝）；
+// 右端再往下勾一小截（原作的样子），搭在右竖木框的顶端外侧。
+//   以前红边画在墙外十几像素处，红边和木框之间要靠一块白色楔形填充来补，现在那块填充去掉了。
+function millRoofLine() {
+  var g = millGablePts(), off = MILL_ROOF_T / 2 - 1, seg = [];
+  for (var i = 1; i <= 2; i++) {                               // 两条斜边：g[1]->g[2]（左坡）、g[2]->g[3]（右坡）
+    var dx = g[i + 1][0] - g[i][0], dy = g[i + 1][1] - g[i][1], L = Math.hypot(dx, dy);
+    var nx = dy / L, ny = -dx / L;                               // 外法线（指向屋顶上方/外侧）
+    seg.push([g[i][0] + nx * off, g[i][1] + ny * off, g[i + 1][0] + nx * off, g[i + 1][1] + ny * off]);
+  }
+  var a = seg[0], b = seg[1];
+  var d1x = a[2] - a[0], d1y = a[3] - a[1], d2x = b[2] - b[0], d2y = b[3] - b[1];
+  var t = ((b[0] - a[0]) * d2y - (b[1] - a[1]) * d2x) / (d1x * d2y - d1y * d2x);
+  var apex = [a[0] + d1x * t, a[1] + d1y * t];                 // 两条偏移后的屋坡线在屋脊处的交点
+  return [[a[0], a[1]], apex, [b[2], b[3]], [b[2], b[3] + MILL_ROOF_HOOK]];
+}
+
+// 把凸多边形往里收 d px（相邻两条偏移边求交点 = 斜接的角），顶点顺序不变
+function insetPolygon(pts, d) {
+  var n = pts.length, out = [];
+  var cx = 0, cy = 0;
+  for (var k = 0; k < n; k++) { cx += pts[k][0] / n; cy += pts[k][1] / n; }
+  for (var i = 0; i < n; i++) {
+    var a = pts[(i - 1 + n) % n], b = pts[i], c = pts[(i + 1) % n];
+    var offs = function (p, q) {
+      var dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy);
+      var nx = -dy / L, ny = dx / L;                               // 法线，指向哪边还不一定
+      var mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+      if ((cx - mx) * nx + (cy - my) * ny < 0) { nx = -nx; ny = -ny; }   // 转成指向内部
+      return [p[0] + nx * d, p[1] + ny * d, q[0] + nx * d, q[1] + ny * d];   // 偏移后的线段
+    };
+    var l1 = offs(a, b), l2 = offs(b, c);
+    var d1x = l1[2] - l1[0], d1y = l1[3] - l1[1], d2x = l2[2] - l2[0], d2y = l2[3] - l2[1];
+    var den = d1x * d2y - d1y * d2x;
+    var t = ((l2[0] - l1[0]) * d2y - (l2[1] - l1[1]) * d2x) / den;
+    out.push([l1[0] + d1x * t, l1[1] + d1y * t]);
+  }
+  return out;
+}
+
+// 画一块木头：pts 是它的角（顺序绕一圈），填木色 + 画木纹。
+//   木纹顺着 pts[0] -> pts[1] 这条（外侧的）长边走，宽度 = 到 pts[2] -> pts[3] 那条长边的垂直距离；
+//   两头如果是斜切（斜接的角），靠里的那一行纹路自动留空，不会伸到斜口外面
+function drawWoodPiece(pts, seed) {
+  var n = pts.length;
+  fill(TIMBER[0], TIMBER[1], TIMBER[2]);
+  beginShape();
+  for (var i = 0; i < n; i++) vertex(pts[i][0], pts[i][1]);
+  endShape(CLOSE);
+  var ox = pts[0][0], oy = pts[0][1];
+  var dx = pts[1][0] - ox, dy = pts[1][1] - oy, L = Math.hypot(dx, dy);
+  var ax = dx / L, ay = dy / L;                                  // 顺着（外侧的）长边
+  var lx = -ay, ly = ax;                                        // 垂直于长边，先随便指一边
+  var side = function (p) { return (p[0] - ox) * lx + (p[1] - oy) * ly; };   // 某个角到长边所在直线的垂直距离
+  var Wd = Math.abs(side(pts[3]));                               // 木头的宽度 = 里沿那条长边到外沿的垂直距离
+  if (side(pts[3]) < 0) { lx = -lx; ly = -ly; }                  // 转成指向木头里面（pts[2]、pts[3] 那一侧）
+  var u = [0, L, (pts[2][0] - ox) * ax + (pts[2][1] - oy) * ay, (pts[3][0] - ox) * ax + (pts[3][1] - oy) * ay];   // 四个角顺着长边方向的位置
+  var rows = Wd >= 14 ? 4 : (Wd >= 9 ? 3 : 2);
+  var clip = pts.slice();
+  drawWoodGrain(function (ctx) { tracePoly(ctx, clip); },
+    [{ ox: ox, oy: oy, ax: ax, ay: ay, lx: lx, ly: ly, L: L, Wd: Wd, rows: rows, seed: seed,
+       slant0: Math.max(0, u[3]), slant1: Math.max(0, u[1] - u[2]) }]);
+}
+
+// 白色部分一圈粗木框：外沿 = 五边形的边，内沿 = 往里收 MILL_RING_T 的五边形（斜接角），每条边一块
+function millRingPieces() {
+  var outer = millGablePts(), inner = insetPolygon(outer, MILL_RING_T), pieces = [];
+  for (var i = 0; i < outer.length; i++) {
+    var j = (i + 1) % outer.length;
+    pieces.push([outer[i], outer[j], inner[j], inner[i]]);
+  }
+  return pieces;
+}
+function drawMillRing() {
+  var P = millRingPieces();
+  for (var i = 0; i < P.length; i++) drawWoodPiece(P[i], 61 + i);
+}
+
+// 一层的木框：斜长条 -> 两根竖枨 -> 左右立柱（后画的盖住先画的端头，接头处不留缝）
+var MILL_BRACE = { x0: 630, y0: 280, x1: 804, y1: 234 };      // 斜长条的中心线（两端伸进左右立柱里）：左低右高，只微微抬起（原来抬 70px，现在抬 46px）
+var MILL_STUDS = [[688, 682], [738, 744]];                     // 两根竖枨：[顶端的 x, 底端的 x]，底端落在斜长条上
+function millBraceY(x) {                                       // 斜长条中心线在 x 处的 y
+  var B = MILL_BRACE;
+  return B.y0 + (x - B.x0) * (B.y1 - B.y0) / (B.x1 - B.x0);
+}
+// 左立柱里沿在高度 yy 处的 x（里沿跟着墙的左沿一起微微内倾）
+function millLeftPostInnerX(yy) {
+  var top = millY(172), xTop = millX(500) + MILL_POST_T, xBot = millX(490) + MILL_POST_T;
+  return xTop + (yy - top) * (xBot - xTop) / (groundY(millX(490)) - top);
+}
+// 斜长条的四个角：上沿 / 下沿平行于中心线，两端切在左右立柱的里沿上 —— 端头正好顶到立柱，
+// 既不会在立柱外面露出一截，也不会和立柱之间留缝
+function millBracePts() {
+  var B = MILL_BRACE, m = (B.y1 - B.y0) / (B.x1 - B.x0);
+  var dv = MILL_BRACE_T / 2 * Math.sqrt(1 + m * m);           // 半厚度在竖直方向上的投影
+  var xr = millX(640) - MILL_POST_T;                           // 右端 = 右立柱的里沿（竖直）
+  var corner = function (dy) {                                 // 求左端上/下沿和左立柱里沿的交点（迭代几次就够）
+    var x = millX(500) + MILL_POST_T + 8, yy;
+    for (var k = 0; k < 6; k++) { yy = millBraceY(x) + dy; x = millLeftPostInnerX(yy); }
+    return [x, millBraceY(x) + dy];
+  };
+  var ul = corner(-dv), ll = corner(dv);
+  return [ul, [xr, millBraceY(xr) - dv], [xr, millBraceY(xr) + dv], ll];
+}
+function millStudBar(s) {                                      // 一根竖枨：从楼板横带下面（Y(172)）到斜长条
+  var top = millY(172), yb = millBraceY(s[1]);
+  return [s[0], top, s[1], yb];
+}
+function millSidePosts() {                                     // 左右两根贴边立柱：外沿 = 一层墙的两侧，里沿往里收 MILL_POST_T
+  var top = millY(172), t = MILL_POST_T;
+  var xl0 = millX(500), xl1 = millX(490), xr = millX(640);
+  return [
+    [[xl0, top], [xl1, groundY(xl1)], [xl1 + t, groundY(xl1 + t)], [xl0 + t, top]],
+    [[xr, top], [xr, groundY(xr)], [xr - t, groundY(xr - t)], [xr - t, top]]
+  ];
+}
+function drawMillLowerTimber() {
+  drawWoodPiece(millBracePts(), 71);
+  var S = MILL_STUDS;
+  for (var i = 0; i < S.length; i++) {
+    var b = millStudBar(S[i]), h = MILL_STUD_T / 2;           // 竖枨两头水平切平：顶端齐着横带，底端被斜长条盖住
+    drawWoodPiece([[b[0] - h, b[1]], [b[2] - h, b[3]], [b[2] + h, b[3]], [b[0] + h, b[1]]], 72 + i);
+  }
+  var P = millSidePosts();
+  for (var j = 0; j < P.length; j++) drawWoodPiece(P[j], 74 + j);
+}
+
+function drawWindmill() {
+  function X(rx) { return millX(rx); }
+  function Y(ry) { return millY(ry); }
+
+  // ---- 风车叶片 ----
+  // 原作里没有"贴在立面上的十字叶片"：叶片是装在屋脊后面的大风车，
+  // 只有桨尖从屋顶上方探出来（截图左上角那一块灰蓝色就是一片桨叶）。
+  // 所以这里把叶片画在房子之前 —— 房子盖住中间，只留屋顶上方的桨尖，
+  // 以后再让它转起来时，桨叶就会从屋顶后面一片片转出来。
+  var cx = X(589);            // 中轴 = 屋脊
+  var cy = Y(70);             // 比屋脊略高一点，桨叶大半在屋顶后面
+  var len = 118;
+  stroke(122, 112, 104);
+  strokeWeight(3);
+  for (var i = 0; i < 4; i++) {
+    var a = i * HALF_PI + 0.55;
+    line(cx, cy, cx + cos(a) * len, cy + sin(a) * len);
+  }
+  noStroke();
+  for (var j = 0; j < 4; j++) {
+    var b = j * HALF_PI + 0.55;
+    var ex = cx + cos(b) * len;
+    var ey = cy + sin(b) * len;
+    // 桨叶：一片顺着叶片方向的细长帆布（斜着摆，不是轴对齐的小方块）
+    push();
+    translate(ex, ey);
+    rotate(b);
+    fill(196, 212, 222);
+    rect(-48, -6, 50, 12, 3);
+    pop();
+  }
+
+  // ---- 一层（落在石脚上）：上窄下略宽的两侧微斜 ----
+  // 顶边做到 Y(172)，和二层底边重叠 12px —— 两层之间不留缝；底边顺着地面曲线
+  // 原作这半截在阴影里，比二层白墙深一档（暖灰），这个色差就是"出挑"的读法
+  fill(211, 193, 165);
+  beginShape();
+  vertex(X(490), groundY(X(490)));
+  groundVertices(X(490), X(638));
+  vertex(X(640), Y(172));
+  vertex(X(500), Y(172));
+  endShape(CLOSE);
+
+  // 一层暖灰墙上的紫灰色方形补丁（压在木框和石脚之下）
+  drawWallPatches(millPatches());
+
+  // 一层的木框：斜长条 + 两根竖枨 + 左右立柱（画在楼板横带和石脚之前，两头被它们盖住）
+  noStroke();
+  drawMillLowerTimber();
+
+  // 石脚：贴地那一圈浅色基座（原作地面处有一条淡淡的白边），底边也顺着地面
+  fill(232, 220, 202);
+  groundFoot(X(486), X(642), Y(300));
+
+  // ---- 楼板 / 出挑：比二层两侧各宽 7px 的一条深色横带 ----
+  // 注意高度要写成正数：之前写成 Y(172) - Y(181) = -12，横带整条没画出来，两层之间露出一条天空
+  fill(158, 138, 112);
+  rect(X(480), Y(172), X(657) - X(480), Y(181) - Y(172));
+
+  // ---- 二层 + 山墙：白灰泥墙，整块多边形 ----
+  fill(246, 242, 232);
+  beginShape();
+  vertex(X(487), Y(172));
+  vertex(X(487), Y(108));
+  vertex(X(589), Y(62));     // 屋脊
+  vertex(X(650), Y(116));
+  vertex(X(650), Y(172));
+  endShape(CLOSE);
+
+  // 白色部分一圈粗木框（带木纹），压在墙白之上、玻璃窗和红檐边之下
+  noStroke();
+  drawMillRing();
+
+  // ---- 二层正中央的四格玻璃窗 ----
+  drawMillWindow();
+
+  // ---- 红色檐边：紧贴木框外侧（左檐 -> 屋脊 -> 右檐 -> 末端往下勾一小截）----
+  // 折线是木框两条斜边往外平移半个线宽得来的（见 millRoofLine），红边和木框之间不再需要白色填充
+  noFill();
+  stroke(203, 92, 88);
+  strokeWeight(MILL_ROOF_T);
+  strokeJoin(ROUND);
+  var roof = millRoofLine();
+  beginShape();
+  for (var r = 0; r < roof.length; r++) vertex(roof[r][0], roof[r][1]);
+  endShape();
+  noStroke();
+}
+
+// 一片灌木丛的轮廓 = 底带 + 下排一排圆 + 上排一排圆。
+// grow > 0 时把每个形状往外放大 grow px —— 用白色画一遍，就是外扩的白边
+function bushCloudShapes(c, bumps, grow) {
+  var g = grow || 0;
+  rect(c.x + 18 - g, c.y + 14 - g, c.w - 36 + 2 * g, c.h - 14 + 2 * g);
+  for (var j = 0; j < bumps.length; j++) {
+    var d = bumps[j];
+    // 下排的圆错开半个间距更自然，但两端要收回来，免得深色比亮色多出一截
+    var bx = constrain(d.dx + 11, d.r, c.w - d.r);
+    ellipse(c.x + bx, c.y + c.h - 7, d.r * 2.0 + 2 * g, d.r * 1.35 + 2 * g);
+    ellipse(c.x + d.dx, c.y + 18, d.r * 2 + 2 * g, d.r * 1.9 + 2 * g);
+  }
+}
+
+// 画一片云朵状的灌木丛：白色勾边 -> 下半部分深绿 -> 上半部分亮绿 -> 顶部小高光
+function drawBushCloud(c, bumps) {
+  noStroke();
+  // 白色勾边：整片轮廓外扩 BUSH_OUTLINE_W 画一遍白色（绿色本体盖上去之后，只剩轮廓外那一圈是白的）
+  fill(BUSH_WHITE[0], BUSH_WHITE[1], BUSH_WHITE[2]);
+  bushCloudShapes(c, bumps, BUSH_OUTLINE_W);
 
   // 下半部分（深一点的绿）：底带 + 一排错开的圆，让下缘和两头也是圆头的
-  fill(46, 120, 52);
-  rect(bush.x + 18, bush.y + 14, bush.w - 36, bush.h - 14);
-  for (var j = 0; j < BUSH_BUMPS.length; j++) {
-    var d = BUSH_BUMPS[j];
-    // 下排的圆错开半个间距更自然，但两端要收回来，免得深色比亮色多出一截
-    var bx = constrain(d.dx + 11, d.r, bush.w - d.r);
-    ellipse(bush.x + bx, bush.y + bush.h - 7, d.r * 2.0, d.r * 1.35);
+  fill(BUSH_DARK[0], BUSH_DARK[1], BUSH_DARK[2]);
+  rect(c.x + 18, c.y + 14, c.w - 36, c.h - 14);
+  for (var j = 0; j < bumps.length; j++) {
+    var d = bumps[j];
+    var bx = constrain(d.dx + 11, d.r, c.w - d.r);
+    ellipse(c.x + bx, c.y + c.h - 7, d.r * 2.0, d.r * 1.35);
   }
 
   // 上半部分（亮一点的绿）：云朵状的上沿
-  fill(62, 150, 66);
-  for (var i = 0; i < BUSH_BUMPS.length; i++) {
-    var b = BUSH_BUMPS[i];
-    ellipse(bush.x + b.dx, bush.y + 18, b.r * 2, b.r * 1.9);
+  fill(BUSH_LIGHT[0], BUSH_LIGHT[1], BUSH_LIGHT[2]);
+  for (var i = 0; i < bumps.length; i++) {
+    var b = bumps[i];
+    ellipse(c.x + b.dx, c.y + 18, b.r * 2, b.r * 1.9);
   }
 
   // 顶部受光的小高光
-  fill(96, 186, 100);
-  for (var k = 2; k < BUSH_BUMPS.length; k += 4) {
-    var lit = BUSH_BUMPS[k];
-    ellipse(bush.x + lit.dx - 3, bush.y + 9, 12, 6);
+  fill(BUSH_HILITE[0], BUSH_HILITE[1], BUSH_HILITE[2]);
+  for (var k = 1; k < bumps.length; k += 2) {
+    var lit = bumps[k];
+    ellipse(c.x + lit.dx - 3, c.y + 9, 12, 6);
+  }
+}
+
+// 灌木丛：两片重叠的云朵状灌木丛，各自带白色勾边
+// 画在小偷之后，所以站在灌木丛里的小偷只有头顶那一小撮露在外面。
+function drawBush() {
+  noStroke();
+  for (var c = 0; c < BUSH_CLOUDS.length; c++) {
+    drawBushCloud(BUSH_CLOUDS[c], BUSH_BUMPS[c] || []);
   }
 }
 
 // 木箱（新增）：最左边的藏身处
+// 箱面 = 三块横着钉上去的木板（原来是一个长方形里画两条横线 + 两条交叉斜线，都去掉了）：
+//   上下两块偏左（左边比右边多伸出去一点），中间一块偏右（右边比左边多伸出去一点）；
+//   每块木板两头各钉两颗钉子（共四颗）；板面画横向木纹；
+//   木板之间的缝和两端错开的地方用深棕色填死，缝只有 2px 宽。外面一圈深棕外框不变。
+var CRATE_GAP = 2;        // 木板之间的缝
+var CRATE_STAGGER = 4;    // 上下两块比中间那块偏左多少（中间那块相应偏右）
+var CRATE_PLANK_H = 20;
+var CRATE_PLANK_INSET = 2;                              // 木板离箱体边缘至少留多少（在外框下面）
+var CRATE_PLANK_SHADES = [[168, 118, 62], [160, 110, 58], [166, 116, 60]];   // 上 / 中 / 下
+var CRATE_GAP_FILL = [80, 50, 30];                      // 缝里的深棕
+var CRATE_NAIL_FILL = [214, 214, 220];
+var CRATE_NAIL_D = 3.2;
+
+// 三块木板的矩形：[x, y, w, h]
+function cratePlanks() {
+  var x = crate.x, y = crate.y, w = crate.w;
+  var i0 = x + CRATE_PLANK_INSET, i1 = x + w - CRATE_PLANK_INSET;   // 木板可以占的左右范围
+  var pw = i1 - i0 - CRATE_STAGGER;                                 // 每块木板的宽
+  var top = y + (crate.h - (3 * CRATE_PLANK_H + 2 * CRATE_GAP)) / 2;   // 上下留边 = 剩余高度的一半（70 高：3 + 20 + 2 + 20 + 2 + 20 + 3）
+  return [
+    [i0, top, pw, CRATE_PLANK_H],
+    [i0 + CRATE_STAGGER, top + CRATE_PLANK_H + CRATE_GAP, pw, CRATE_PLANK_H],
+    [i0, top + 2 * (CRATE_PLANK_H + CRATE_GAP), pw, CRATE_PLANK_H]
+  ];
+}
+
 function drawCrate() {
-  // 箱体
-  fill(165, 115, 60);
-  rect(crate.x, crate.y, crate.w, crate.h);
-  // 箱板横纹
-  stroke(120, 80, 40);
-  strokeWeight(2);
-  line(crate.x, crate.y + 14, crate.x + crate.w, crate.y + 14);
-  line(crate.x, crate.y + 30, crate.x + crate.w, crate.y + 30);
-  // 交叉加固条
-  line(crate.x + 4, crate.y + 4, crate.x + crate.w - 4, crate.y + crate.h - 4);
-  line(crate.x + crate.w - 4, crate.y + 4, crate.x + 4, crate.y + crate.h - 4);
-  noStroke();
+  // 缝和错开的地方：先把箱子内部整块填成深棕色，木板盖上去，露出来的就是缝
+  fill(CRATE_GAP_FILL[0], CRATE_GAP_FILL[1], CRATE_GAP_FILL[2]);
+  rect(crate.x + 1, crate.y + 1, crate.w - 2, crate.h - 2);
+
+  var planks = cratePlanks();
+  for (var i = 0; i < planks.length; i++) {
+    var p = planks[i], c = CRATE_PLANK_SHADES[i];
+    fill(c[0], c[1], c[2]);
+    rect(p[0], p[1], p[2], p[3]);
+    // 横向木纹：裁在这块木板里
+    woodRectGrain(p[0], p[1], p[2], p[3], 51 + i);
+    // 两头各两颗钉子（上下各一颗），离板端 3px、离板中线 min(5, 板高/2-3) px
+    fill(CRATE_NAIL_FILL[0], CRATE_NAIL_FILL[1], CRATE_NAIL_FILL[2]);
+    var cy = p[1] + p[3] / 2, ny = Math.min(5, p[3] / 2 - 3);
+    var nx = [p[0] + 3, p[0] + p[2] - 3];
+    for (var e = 0; e < 2; e++) {
+      circle(nx[e], cy - ny, CRATE_NAIL_D);
+      circle(nx[e], cy + ny, CRATE_NAIL_D);
+    }
+  }
+
   // 外框
   noFill();
   stroke(100, 65, 32);
@@ -3315,23 +4511,152 @@ function drawDoors() {
 }
 
 function drawOneDoor(d) {
+  if (d.style === "arch") {
+    drawArchDoor(d);
+  } else {
+    drawRecessDoor(d);
+  }
+}
+
+// 拱形门洞：两段竖边 + 顶上半个圆。门洞的矩形是 (x,y,w,h)，
+// 拱的半径 = w/2（宽度的一半），起拱线在 y + w/2，拱顶正好是 y
+function drawArchShape(x, y, w, h) {
+  var r = w / 2;
+  rect(x, y + r, w, h - r);
+  arc(x + r, y + r, w, 2 * r, PI, TWO_PI);
+}
+
+// 面包店的门：拱形 + 一圈深棕色门框，没有把手
+function drawArchDoor(d) {
+  var x = d.x, y = d.y, w = d.w, h = d.h;
+  var r = w / 2;
+  var F = 5;                               // 门框宽度
+
+  // 门框：比门洞大一圈，底边顺着地面曲线补到地面上
+  fill(90, 55, 35);
+  drawArchShape(x - F, y - F, w + 2 * F, h + F);
+  groundFoot(x - F, x + w + F, y + h);
+
+  noStroke();
   if (!d.open) {
+    // 门板：拱形，底边同样补到地面曲线
     fill(120, 80, 50);
-    rect(d.x, d.y, d.w, d.h);
+    drawArchShape(x, y, w, h);
+    groundFoot(x, x + w, y + h);
+
+    // 门板上的木缝：三条等距的竖纹（把门板分成四条等宽的竖板）。
+    //   起拱线上原来还有一条横档，去掉了
     stroke(90, 55, 35);
     strokeWeight(2);
-    line(d.x + d.w / 3, d.y, d.x + d.w / 3, d.y + d.h);
-    line(d.x + d.w * 2 / 3, d.y, d.x + d.w * 2 / 3, d.y + d.h);
+    var LATCH_H = 5;                            // 门闩（长方形）的高
+    for (var i = 1; i <= 3; i++) {
+      var sx = x + w * i / 4;
+      // 上端顶着拱形门板的顶：离门的中轴越远、拱顶越低（中间那条正好到门顶 y，两侧两条在 y+4）
+      var dx = sx - (x + r);
+      var top = y + r - Math.sqrt(Math.max(0, r * r - dx * dx));
+      line(sx, top, sx, groundY(sx));
+    }
+    // 两个门闩：深棕色长方形（原来是 3px 的横线，加宽成 LATCH_H），中线还在门的 1/3、2/3 高处，
+    //   把门大致分成上中下三等份；从门的最右沿一直画到从左往右数第一条竖纹（w/4）
+    fill(66, 40, 24);
     noStroke();
-    fill(240, 210, 120);
-    circle(d.x + d.w - d.w / 4, d.y + d.h / 2, 7);
+    for (var j = 1; j <= 2; j++) {
+      var ly = y + h * j / 3, lt = ly - LATCH_H / 2;
+      var right = x + w;
+      if (lt < y + r) {                         // 长方形的上沿还在拱顶里：右沿是弧线，不是竖边
+        var dy = lt - (y + r);
+        right = Math.min(right, x + r + Math.sqrt(r * r - dy * dy));
+      }
+      rect(x + w / 4, lt, right - (x + w / 4), LATCH_H);
+    }
   } else {
+    // 开着：门洞里是黑的，门板歪出去贴在门框右侧
     fill(40, 28, 20);
-    rect(d.x, d.y, d.w, d.h);
+    drawArchShape(x, y, w, h);
+    groundFoot(x, x + w, y + h);
+
+    // 歪出去的门板：和关着的门正面一样高、一样是拱形，只是被看成很窄的一条
+    //   （顶上仍带半圆的拱顶，从 y 到 y+h 整整一门高；原来画成从起拱线往下的一个小长方形）
     fill(120, 80, 50);
-    rect(d.x + d.w, d.y, 12, d.h);
+    var lw = 12;
+    var lx = x + w + F;
+    drawArchShape(lx, y, lw, h);
+    groundFoot(lx, lx + lw, y + h);
+    stroke(90, 55, 35);
+    strokeWeight(2);
+    strokeArchOutline(lx, y, lw, h);
+    noStroke();
+  }
+}
+
+// 给拱形描一圈边：左竖边 -> 顶上半圆 -> 右竖边（底边交给地面曲线，不描）
+//   —— 不能直接把 drawArchShape 描边：那会把矩形上沿也描出来，在起拱线上多出一条横线
+function strokeArchOutline(x, y, w, h) {
+  var r = w / 2;
+  noFill();
+  beginShape();
+  vertex(x, y + h);
+  vertex(x, y + r);
+  for (var a = PI; a <= TWO_PI + 1e-6; a += PI / 12) {
+    vertex(x + r + r * cos(a), y + r + r * sin(a));
+  }
+  vertex(x + w, y + h);
+  endShape();
+}
+
+// 风车的门：门脸整个凹进墙里（门洞 60×70，比墙面深一档），
+// 里面是一扇长方形的门板，四边留出"内退"的边；顶上那道内壁背光最深
+function drawRecessDoor(d) {
+  var x = d.x, y = d.y, w = d.w, h = d.h;
+  var T = 8;     // 顶上内壁的厚度（门楣的阴影）
+  var S = 6;     // 左侧内壁的厚度
+
+  // 门洞外沿受光的两条细边（墙面的边口），和凹进去的门洞底色
+  fill(232, 220, 202);
+  rect(x - 2, y - 2, w + 4, 2);
+  rect(x - 2, y - 2, 2, h + 2);
+  fill(176, 154, 124);
+  rect(x, y, w, h);
+  groundFoot(x, x + w, y + h);
+
+  // 内壁：顶上一条深、左侧一条中深、右侧一条亮
+  fill(139, 117, 92);
+  rect(x, y, w, T);
+  fill(150, 128, 102);
+  rect(x, y + T, S, h - T);
+  // 右侧那条 2px 浅色亮边只在门关着时画（见下面两个分支）
+
+  noStroke();
+  if (!d.open) {
+    // 门板：门洞里的长方形，右边留出亮边
+    var lx = x + S, ly = y + T, lw = w - S - 3, lh = h - T;
+    fill(214, 197, 170);
+    rect(x + w - 2, y + T, 2, h - T);
+    fill(120, 80, 50);
+    rect(lx, ly, lw, lh);
+    groundFoot(lx, lx + lw, ly + lh);          // 门板顺到地面曲线，门底不留缝
+    stroke(90, 55, 35);
+    strokeWeight(2);
+    line(lx + lw / 3, ly, lx + lw / 3, groundY(lx + lw / 3));
+    line(lx + lw * 2 / 3, ly, lx + lw * 2 / 3, groundY(lx + lw * 2 / 3));
+    noStroke();
+    fill(214, 197, 170);
+    groundFoot(x + w - 2, x + w, y + h);       // 右侧亮边也顺到地面
     fill(240, 210, 120);
-    circle(d.x + d.w + 6, d.y + d.h / 2, 6);
+    circle(lx + lw - lw / 4, ly + lh / 2, 7);
+  } else {
+    // 开着：门洞里是黑的，但内嵌结构（门楣 + 左内壁）原样留着，门板歪到门外贴在墙上
+    //       （歪出去的门板上不装把手）。右侧那条浅色亮边开门后不画：
+    //       门一开它就夹在黑洞和歪出去的门板中间，看着像一道黄线
+    var ix = x + S, iw = w - S, iy = y + T, ih = h - T;       // 黑的门洞 = 内壁围出来的那一块，一直到门框右边
+    fill(40, 28, 20);
+    rect(ix, iy, iw, ih);
+    groundFoot(ix, ix + iw, iy + ih);
+    // 左内壁和歪出去的门板都顺到地面曲线：门和地面之间不留缝
+    fill(150, 128, 102);
+    groundFoot(x, ix, y + h);
+    fill(120, 80, 50);
+    groundFoot(x + w, x + w + 12, y);
   }
 }
 
@@ -3516,22 +4841,23 @@ function drawShopWindowBakerClipped() {
     return;
   }
 
-  // 玻璃左/右/上各内缩 4px（和内部深蓝底对齐，避免剪影压到木框上），
-  // 底部只缩到窗框内沿（玻璃下沿 -2）：厨师的身体要正好接到下沿、被窗台"接住"，
-  // 又不能啃掉木框那 3px 描边，看着才像站在里面，而不是悬在半空中
-  var pad = 4;
+  // 裁剪区 = 深蓝玻璃那一块（四周各内缩 GLASS_PAD，和 drawDisplayWindow 里的深蓝底是同一个矩形）：
+  // 厨师的边缘正好贴在最内圈浅蓝边的内沿上 —— 既不压到浅蓝边，也不碰木框的描边。
+  // 四边都按同一个量内缩（原来底部只缩到窗框内沿，身体会盖掉下沿那 2px 的浅蓝边）。
+  var pad = GLASS_PAD;
   ctx.save();
   ctx.beginPath();
   ctx.rect(displayWindow.x + pad, displayWindow.y + pad,
-           displayWindow.w - pad * 2, displayWindow.h - 2 - pad);
+           displayWindow.w - pad * 2, displayWindow.h - pad * 2);
   ctx.clip();
   drawShopWindowBaker();
   ctx.restore();
 }
 
-// 厨师经过蓝色玻璃橱窗时：整个人隔着玻璃，画成偏深蓝色的上半身，
-// 最后再盖一层半透明蓝玻璃色，营造"人在玻璃后面"的效果
+// 厨师经过蓝色玻璃橱窗时：整个人隔着玻璃，画成偏深蓝色的上半身
 // （坐标全部相对玻璃上边缘计算，橱窗以后挪位置/改尺寸都不用再改这里）
+// 注意：这里不再压半透明蓝罩 —— 厨师出现时橱窗本身的颜色要保持不变
+//      （罩层已从 drawDisplayGlassFront 里去掉，见那里的说明）
 function drawShopWindowBaker() {
   var bx = baker.x;
   var top = displayWindow.y;
@@ -3545,10 +4871,11 @@ function drawShopWindowBaker() {
   // 厨师帽
   fill(80, 110, 160);
   ellipse(bx, top + 10, 24, 11);
-  // 蓝色玻璃的覆盖层不在这里画：它要盖在蛋糕之上（见 drawDisplayGlassFront）
+  // 蓝色玻璃的覆盖层不在这里画（只有小偷在屋里偷蛋糕时才压，见 drawDisplayGlassFront）
 }
 
-// 厨师现在是否真的在橱窗玻璃后面（决定要不要压那层蓝色玻璃）
+// 厨师现在是否真的在橱窗玻璃后面（身体和玻璃矩形有重叠）
+// 注意：这个判定不再决定任何罩层 —— 厨师出现时橱窗颜色不变，这里只留给外部查询
 function isBakerBehindDisplay() {
   if (baker.state === "hidden" || baker.y >= 380) {
     return false;
@@ -3830,7 +5157,11 @@ function drawExitHint() {
 }
 
 // 顶部状态提示（含派的状态，新增）
+// 房子放大后屋脊会伸到文字后面（面包店屋脊 y=90），所以文字改成"白字 + 深棕描边"，
+// 压在奶油色屋顶或浅蓝天空上都读得清，不用再盖一层挡住房子的底板。
 function drawHintText() {
+  stroke(46, 32, 20);
+  strokeWeight(3);
   fill(255);
   textAlign(LEFT, TOP);
   textSize(14);
@@ -3959,6 +5290,7 @@ function drawHintText() {
   if (cake.stolen && !escape.active) {
     text("逃跑：点画面最右边那条（黄色箭头）带着蛋糕溜出画面 = 通关", 10, 128);
   }
+  noStroke();   // 收尾：后面的绘制不要带着文字描边
 }
 
 // 底部点击反馈文字（新增）：所有点击都会给出一句提示
