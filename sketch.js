@@ -3269,6 +3269,7 @@ function drawGame() {
   drawPie();         // 窗台上的派 / 地上的派
   drawRatOnGround(); // 来啃派的老鼠（画在派之上）
   drawBaker();       // 厨师（屋内自动被"挡住"，窗口只露上半身）
+  drawSillPieOverBaker();  // 厨师正在放派时，窗台上的派压在厨师身上（派在前）
   drawOpenWindowFront();  // 窗框压在厨师之上（上沿是斜的，要把厨师帽子上方漏出来的楔形盖掉）
   // 橱窗里的蛋糕画在厨师之后：厨师走到玻璃后面时，剪影被蛋糕挡住（蛋糕在前、人在后）
   drawThiefInGlassBody();  // 偷蛋糕的小偷：身体（在蛋糕之后，下半身被托盘挡住）
@@ -5197,6 +5198,23 @@ function drawPie() {
   for (var i = 0; i < pies.length; i++) {
     var p = pies[i];
     if (p.location === "sill" || p.location === "ground") {
+      // 厨师正在窗口放派（placing）时，他身体在窗洞里会盖住窗台上的派；
+      // 这些 sill 派延迟到 drawBaker 之后再画（见 drawGame 里 drawSillPieOverBaker）
+      if (p.location === "sill" && baker.state === "placing") {
+        continue;
+      }
+      drawPieAt(p.x, p.y, p.bitten === true);
+    }
+  }
+}
+
+// 厨师正在窗口放派（placing）时，他身体在窗洞里会盖住窗台上的派；
+// 把这些 sill 派画在 drawBaker 之后，让派压在厨师身上（派在前、人在后）
+function drawSillPieOverBaker() {
+  if (baker.state !== "placing") return;
+  for (var i = 0; i < pies.length; i++) {
+    var p = pies[i];
+    if (p.location === "sill") {
       drawPieAt(p.x, p.y, p.bitten === true);
     }
   }
@@ -5679,11 +5697,6 @@ function drawThief() {
   var bend = planePickBend();
   var R = thiefStick(bend);
 
-  // 蛋糕已经得手：怀里抱着那块白色的三层小蛋糕（逃跑时最明显）
-  if (cake.stolen && bend <= 0) {
-    drawHeldCake(thief.x + R.face * 5 * R.side, thief.y - 4);
-  }
-
   // 移动目标点标记
   if (thief.moving) {
     noFill();
@@ -5985,6 +5998,11 @@ function thiefStick(bend, opt) {
   var o = Object.assign({ x: x, y: y, headD: THIEF_HEAD_D, topW: THIEF_TOP_W, waistW: THIEF_WAIST_W, bodyCol: THIEF_BODY, headCol: THIEF_SKIN,
             st: st, phase: opt.phase !== undefined ? opt.phase : walkPhase(x, y),
             amp: opt.amp !== undefined ? opt.amp : st.amp }, thiefGeom(y));
+  // 正在取派（pieLift）：原本垂下的胳膊不画，只留 drawPieLift 里那两条向上伸的，
+  // 否则小偷会有四只手
+  if (pieLift.phase === "lifting") {
+    o.arms = false;
+  }
   if (bendNow > 0) {
     o.lean = -planePick.dir * PLANE_PICK_BEND * bendNow;     // dir = 站在飞机哪一侧（1 右 / -1 左），朝另一侧弯
     o.reach = planePickTarget();
@@ -6054,9 +6072,6 @@ function drawStickSquash(sx, sy) {
   scale(sx, sy);
   translate(-thief.x, -(thief.y + 18));
   var R = thiefStick(0);
-  if (cake.stolen) {
-    drawHeldCake(thief.x + R.face * 5 * R.side, thief.y - 4);   // 怀里的蛋糕跟着一起蹲
-  }
   pop();
 }
 
@@ -6096,10 +6111,6 @@ function drawCrateFlip() {
   translate(-thief.x, -cy);
   var R = thiefStick(0, { st: { view: 'side', face: f, from: 'side', fromFace: f, turn: 1 },
                          phase: HALF_PI, amp: 1, lean: f * CRATE_FLIP_LEAN });
-  // 怀里的蛋糕跟着一起翻
-  if (cake.stolen) {
-    drawHeldCake(thief.x + R.face * 5 * R.side, thief.y - 4);
-  }
   pop();
 }
 
