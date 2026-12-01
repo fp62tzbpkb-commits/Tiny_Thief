@@ -404,9 +404,26 @@ var CRATE_SIZE = openWindow.w;                                   // = 70
 var crate = { x: 50 - CRATE_SIZE / 2, y: 542 - CRATE_SIZE / 2, w: CRATE_SIZE, h: CRATE_SIZE };   // 15,507 70×70
 var crateCX = crate.x + crate.w / 2; // 木箱中心 x = 50
 var crateCY = crate.y + crate.h / 2; // 木箱中心 y = 542
-var CRATE_TOUCH_DIST = 70; // 小偷离木箱多近才能直接钻进去/出来
+var CRATE_TOUCH_DIST = 70; // （旧）离木箱多近算"在箱旁"；现在进箱子一律走到落脚点再翻进去，这个值只留作兼容
 var CRATE_OUT_X = 88;      // 从木箱出来后站的位置（木箱右侧）
 var CRATE_OUT_Y = 548;
+
+// ---------------- 翻进 / 翻出木箱 ----------------
+//   点木箱（人在箱子外）：先走到箱子右侧的落脚点 (CRATE_OUT_X, CRATE_OUT_Y)，站定后原地一蹲，
+//   接着一个跟头翻过箱口落进箱子（蓄力 -> 空翻 -> 落进箱子后探头）。
+//   在箱子里点外面任何地方：先在箱里往下一缩，一个跟头翻出来落在落脚点，然后直接走向点的地方。
+// 整个过程 thief.x / thief.y 沿一条抛物线走（厨师"看见"的判定也按这条线算），人画在木箱后面那一层，
+// 箱子正面自然挡住身体：翻进去时越落越看不见，翻出来时头先从箱口冒出来。
+var CRATE_FLIP_DUCK_T = 0.14;   // 蓄力（蹲一下 / 缩头）用多久（秒）
+var CRATE_FLIP_LEAP_T = 0.42;   // 空中翻一圈用多久
+var CRATE_FLIP_LAND_T = 0.20;   // 落地缓冲（探头冒出来 / 蹲一下起身）用多久
+var CRATE_FLIP_H = 52;          // 抛物线最高点比起点高多少（人快整个冒出箱口）
+var CRATE_FLIP_LEAN = 0.45;     // 空中上半身朝翻的方向前倾多少（弧度）
+var CRATE_HEAD_DY = 13;         // 躲在箱里时人的基准点在箱口下面多少：头心在箱口上 14（头整个露在箱口上方，眼罩看得清），肩膀刚到箱沿
+var CRATE_HEAD_SINK = 20;       // 缩头 / 探头：头心最多沉到箱口下面多少
+var CRATE_PEEK_W = 1.8;         // 躲在箱里时头左右张望的幅度（像素）
+var crateFlip = { phase: "none", startAt: 0, dir: 1, fromX: 0, fromY: 0, toX: 0, toY: 0, leaveAfter: false };
+var crateWant = "none";         // "in" = 玩家点了木箱，人正走向箱子，到了落脚点就翻进去
 
 // ---------------- 派 ----------------
 // 每一个派都是独立对象，存放在 pies 数组里（厨师每次放到窗台的派都保留，永不覆盖）
@@ -419,7 +436,11 @@ var CRATE_OUT_Y = 548;
 var pies = []; // 场上所有派，只有 resetLevel 才清空
 
 // 小偷当前拿着的派（最多一个），没有就返回 null
+// 正在取派的动画期间也返回那个派（取派过程中也能放下 / 交给小男孩）
 function getCarriedPie() {
+  if (pieLift.phase !== "none" && pieLift.pie) {
+    return pieLift.pie;
+  }
   for (var i = 0; i < pies.length; i++) {
     if (pies[i].location === "carried") {
       return pies[i];
@@ -428,9 +449,36 @@ function getCarriedPie() {
   return null;
 }
 
-// 小偷手里是否有派
+// 小偷手里是否有派（正在取派的动画期间也算手里有派，避免重复触发）
 function hasCarriedPie() {
+  if (pieLift.phase !== "none") {
+    return true;
+  }
   return getCarriedPie() !== null;
+}
+
+// 取消取派动画（放下 / 交出去 / 重置时调用）
+function cancelPieLift() {
+  pieLift.phase = "none";
+  pieLift.pie = null;
+}
+
+// 取派动画每帧更新：到时间就把派正式收入手中（location = "carried"）
+function updatePieLift() {
+  if (pieLift.phase !== "lifting") {
+    return;
+  }
+  // 派被别处改了状态（放下 / 交出去）：动画取消
+  if (!pieLift.pie || pieLift.pie.location !== "lifting") {
+    pieLift.phase = "none";
+    pieLift.pie = null;
+    return;
+  }
+  if (millis() - pieLift.startAt >= PIE_LIFT_TIME) {
+    pieLift.pie.location = "carried";
+    pieLift.phase = "none";
+    pieLift.pie = null;
+  }
 }
 
 // 窗台上现有的派有几个（放新派时错开位置用）
@@ -455,13 +503,20 @@ function countGroundPies() {
   return n;
 }
 var PIE_SILL_X = WINDOW_CX;          // 窗台上的派的位置
-var PIE_SILL_Y = WINDOW_SILL_Y + 6;  // = 346，正好坐在窗台上
+var PIE_SILL_Y = WINDOW_SILL_Y - 8;  // = 332，派的下沿（py+8）正好紧贴窗台上沿（340）
 // 老鼠被放到窗台上之后坐的位置：往左偏一点，避免和窗台上的派叠在一起
 // （rat.y 一贯表示"脚底那条线"，所以窗台面 340 对应 rat.y = 339）
 var RAT_SILL_POS = { x: WINDOW_CX - 18, y: WINDOW_SILL_Y - 1 };
-var PIE_REACH = 65;       // 小偷离派多近才能拾取
+var PIE_REACH = 72;       // 小偷离派多近才能拾取（窗台派在 y=332、小偷在 y=398，距离 66，留 6px 余量）
 var PIE_CLICK_R = 24;     // 点击派的判定半径
 var THIEF_CLICK_R = 26;   // 点击小偷的判定半径
+
+// ---------------- 取派的动画（向上伸出双臂抓派，然后收回胸口） ----------------
+// 小偷够得着派时不会立刻拿到：先向上伸出双臂去抓（派原地不动），再双手把派收回胸口，
+// 动画结束才算"到手"（location = "carried"）。动画期间也算手里有派（hasCarriedPie = true）。
+var PIE_LIFT_TIME = 700;  // 取派动画总时长（毫秒）
+var PIE_LIFT_CHEST_Y = -6; // 胸口比小偷基准点高多少（派最终收回这里）
+var pieLift = { phase: "none", startAt: 0, pie: null, fromX: 0, fromY: 0 };
 
 // ---------------- 门（可开关，原有逻辑保留） ----------------
 // style 是画法（见 drawOneDoor）：arch = 拱形门 + 深棕门框；recess = 凹入式门洞里的一扇长方形门
@@ -536,6 +591,7 @@ var BUSH_BUMPS = [[], []];
 
 function setup() {
   createCanvas(CANVAS_W, CANVAS_H);
+  initSign();          // 木牌 / 木杆的位置按地面线算（要在常量都定义完之后）
   buildLevel();
 }
 
@@ -606,23 +662,14 @@ function buildBushBumps() {
 // ============================================================
 
 // ============================================================
-// 鼠标事件入口（p5.js 会自动调用这两个函数）
+// 鼠标事件入口
 // ============================================================
-
-// 每次按下鼠标都会调用：把点击交给统一的分发函数处理
-function mousePressed() {
-  handleGameClick(mouseX, mouseY);
-}
-
-// 双击画布：进入 / 退出全屏
-// （双击的第二次按下会在 handleGameClick 里被 400ms 过滤器拦掉，不会重复触发游戏逻辑）
-function doubleClicked() {
-  if (fullscreen()) {
-    fullscreen(false);
-  } else {
-    fullscreen(true);
-  }
-}
+// 注意：这里故意【不】定义 p5 的 mousePressed() / doubleClicked()。
+// 点击和双击全屏都由 index.html 里的 window 监听负责，它会用 getBoundingClientRect 把
+// 屏幕坐标精确换算成游戏坐标（画布被 CSS 缩放、进全屏之后也是对的）。
+// 曾经这里也有一个 mousePressed()，用 p5 的 mouseX / mouseY —— p5 1.9 算坐标时不考虑 CSS 缩放，
+// 全屏后是错的。一次点击于是被处理两遍：先对的后到错的，后者离上一次点击超过 15px 绕过了双击过滤，
+// 小偷就跑向别处了。（index.html 每次按下只调一次 window.handleGameClick(游戏x, 游戏y)）
 
 function handleGameClick(mx, my) {
   // 过滤双击的第二次按下（全屏切换由 dblclick 事件负责）
@@ -672,7 +719,8 @@ function handleGameClick(mx, my) {
     if (tryPieClick(mx, my)) {
       return;
     }
-    if (tryThiefClick(mx, my)) {
+    // 正翻进 / 翻出木箱（人在空中）：点小偷本人只算改目的地，不当场放下派
+    if (crateFlip.phase === "none" && tryThiefClick(mx, my)) {
       return;
     }
     if (tryBushClick(mx, my)) {
@@ -732,9 +780,116 @@ function setThiefTarget(mx, my) {
   showFeedback("小偷走向目标位置");
 }
 
-// 取消木箱躲藏（只清标记，移动由各调用方自己决定）
+// 离开木箱躲藏。各处点击处理都是"先调这个，再设目标"：
+//   · 人在箱子里 -> 不再是瞬间挪出来，而是先翻出去（翻完落地后再走向调用方设的目标）
+//   · 正在往箱子里翻（空中）-> 记下来，落进箱子后马上再翻出来，走向新目标
+//   · 已经在往外翻 -> 什么都不用做，调用方改目标即可
+//   · 既不在箱子里也没在翻 -> 只清掉"要去箱子"的念头
 function cancelCrateHiding() {
+  crateWant = "none";
+  if (crateFlip.phase === "in") {
+    crateFlip.leaveAfter = true;
+    return;
+  }
+  if (crateFlip.phase === "out") {
+    return;
+  }
+  if (!thief.hidingInCrate) {
+    return;
+  }
   thief.hidingInCrate = false;
+  startCrateFlip("out");
+}
+
+// 开始一次空翻。kind = "in"（落脚点 -> 箱心）或 "out"（箱心 -> 落脚点）
+function startCrateFlip(kind) {
+  crateFlip.phase = kind;
+  crateFlip.startAt = millis();
+  crateFlip.fromX = thief.x;
+  crateFlip.fromY = thief.y;
+  crateFlip.toX = kind === "in" ? crateCX : CRATE_OUT_X;
+  crateFlip.toY = kind === "in" ? crateCY : CRATE_OUT_Y;
+  crateFlip.dir = crateFlip.toX >= crateFlip.fromX ? 1 : -1;   // 朝哪边翻：顺着手的方向前滚
+  resetThiefPath();     // 这一段由 updateCrateFlip 直接改坐标，折线路径作废，翻完落地再按目标重算
+  if (kind === "in") {
+    thief.moving = false;
+  } else {
+    // 翻出去之后还要接着走：对外保持"正在赶路"，送派 / 进门 / 甩老鼠这些流程才会等他落地
+    thief.moving = true;
+  }
+}
+
+// 每帧推进空翻（moveThief 开头调用；翻的过程中普通移动整个跳过）
+function updateCrateFlip() {
+  var t = (millis() - crateFlip.startAt) / 1000;
+  var leapT0 = CRATE_FLIP_DUCK_T;
+  var leapT1 = leapT0 + CRATE_FLIP_LEAP_T;
+  if (t < leapT0) {
+    return;                       // 蓄力：位置不动
+  }
+  if (t < leapT1) {
+    // 空中：沿抛物线飞
+    var u = (t - leapT0) / CRATE_FLIP_LEAP_T;
+    thief.x = crateFlip.fromX + (crateFlip.toX - crateFlip.fromX) * u;
+    thief.y = crateFlip.fromY + (crateFlip.toY - crateFlip.fromY) * u - CRATE_FLIP_H * 4 * u * (1 - u);
+    return;
+  }
+  // 到了：落进箱子 / 落在箱旁
+  thief.x = crateFlip.toX;
+  thief.y = crateFlip.toY;
+  if (t < leapT1 + CRATE_FLIP_LAND_T) {
+    if (crateFlip.phase === "in") {
+      thief.hidingInCrate = true;     // 人已经落到箱子后面，厨师看不见了
+    }
+    return;
+  }
+  var wasIn = crateFlip.phase === "in";
+  crateFlip.phase = "none";
+  if (wasIn) {
+    // 翻进来了：人落定在箱心
+    thief.hidingInCrate = true;
+    thief.x = crateCX;
+    thief.y = crateCY;
+    resetThiefPath();
+    if (crateFlip.leaveAfter) {
+      // 空中的时候玩家点了别处：一落进箱子就再翻出去（目标保留玩家点的那里，不能被箱心盖掉）
+      crateFlip.leaveAfter = false;
+      showFeedback("小偷刚翻进木箱，又翻了出来");
+      cancelCrateHiding();
+    } else {
+      // 站定在箱心，保持躲藏
+      thief.targetX = crateCX;
+      thief.targetY = crateCY;
+      thief.moving = false;
+      showFeedback("小偷翻进了木箱");
+    }
+  } else {
+    // 翻出来了：目标早由点击处理设好了，现在接着走过去
+    thief.moving = true;
+    resetThiefPath();
+    showFeedback("小偷从木箱里翻了出来");
+  }
+}
+
+// 玩家点了木箱、人也走到了落脚点：开始往箱子里翻（在 updateGame 里每帧检查）
+function checkCrateArrival() {
+  if (crateWant !== "in" || crateFlip.phase !== "none" || thief.hidingInCrate) {
+    return;
+  }
+  if (thief.moving) {
+    return;
+  }
+  if (Math.abs(thief.x - CRATE_OUT_X) > 0.6 || Math.abs(thief.y - CRATE_OUT_Y) > 0.6) {
+    crateWant = "none";           // 站的地方不是落脚点（被墙挡住了）：这次作废
+    return;
+  }
+  crateWant = "none";
+  crateFlip.leaveAfter = false;
+  pendingDoorIndex = -1;
+  pendingGive = false;
+  cancelPlanePick();
+  startCrateFlip("in");
+  showFeedback("小偷纵身翻向木箱");
 }
 
 // ============================================================
@@ -775,6 +930,11 @@ function tryExitClick(mx, my) {
     showFeedback("先钻出木箱再跑");
     return true;
   }
+  // 正翻进 / 翻出木箱（人还在空中）：等落地再跑
+  if (crateFlip.phase !== "none") {
+    showFeedback("等小偷落地再跑");
+    return true;
+  }
   if (thief.inBush) {
     showFeedback("先从草丛里出来再跑");
     return true;
@@ -812,6 +972,12 @@ function moveThief() {
   // 逃跑冲刺：抱着蛋糕往画面右边跑，不管墙也不管折线路径（这一段由 updateEscape 全权接管）
   if (escape.active) {
     updateEscape();
+    return;
+  }
+
+  // 翻进 / 翻出木箱：这一段坐标由 updateCrateFlip 直接改，普通移动整个跳过
+  if (crateFlip.phase !== "none") {
+    updateCrateFlip();
     return;
   }
 
@@ -978,40 +1144,34 @@ function tryCrateClick(mx, my) {
     return false;
   }
 
-  // 小偷离木箱很远：让他先走过去（走到木箱右侧的落脚点）
-  var dx = thief.x - crateCX;
-  var dy = thief.y - crateCY;
-  if (dx * dx + dy * dy > CRATE_TOUCH_DIST * CRATE_TOUCH_DIST) {
-    cancelCrateHiding();
+  // 正在往箱子里翻：让他翻完
+  if (crateFlip.phase === "in") {
+    showFeedback("小偷正翻向木箱呢");
+    return true;
+  }
+
+  // 在箱子里点木箱本身：翻出来，站在箱子右侧的落脚点
+  if (thief.hidingInCrate) {
+    cancelCrateHiding();          // -> 开始往外翻
     pendingDoorIndex = -1;
     pendingGive = false;
     thief.targetX = CRATE_OUT_X;
     thief.targetY = CRATE_OUT_Y;
     thief.moving = true;
-    showFeedback("小偷走向木箱");
+    showFeedback("小偷从木箱里翻了出来");
     return true;
   }
 
-  // 小偷就在木箱旁：切换躲藏 / 出来
-  if (thief.hidingInCrate) {
-    // 从木箱出来：走到木箱右侧站好
-    thief.hidingInCrate = false;
-    thief.targetX = CRATE_OUT_X;
-    thief.targetY = CRATE_OUT_Y;
-    thief.moving = true;
-    showFeedback("小偷从木箱里出来了");
-  } else {
-    // 钻进木箱：位置吸附到箱子中心，原地停住，进入躲藏
-    thief.hidingInCrate = true;
-    thief.x = crateCX;
-    thief.y = crateCY;
-    thief.targetX = crateCX;
-    thief.targetY = crateCY;
-    thief.moving = false;
-    resetThiefPath(); // 位置是"瞬移"过去的，折线路径要作废
-    pendingDoorIndex = -1;
-    showFeedback("小偷躲进了木箱");
-  }
+  // 人在箱子外：不管多远，都先走到箱子右侧的落脚点，站定后直接翻进去（见 checkCrateArrival）
+  crateFlip.leaveAfter = false;
+  crateWant = "in";
+  pendingDoorIndex = -1;
+  pendingGive = false;
+  cancelPlanePick();
+  thief.targetX = CRATE_OUT_X;
+  thief.targetY = CRATE_OUT_Y;
+  thief.moving = true;
+  showFeedback("小偷走向木箱，到了就翻进去");
   return true;
 }
 
@@ -1905,6 +2065,73 @@ function beginBoyReturn() {
   showFeedback("小男孩把派放在了地上，跑回风车去了");
 }
 
+// ---------------- 小男孩捧着派吃 ----------------
+// 收下的派不再糊在胸口：两条胳膊弯起来捧着，派在身前胸口的高度，两只手扒在派的两侧；
+// 派上下轻轻晃（往嘴边送），头跟着往后仰一下，看着像在吃。
+//   1~2 个：横向排开（间隔 BOY_PIE_GAP）；3 个以上：一行最多 3 个，多出来的往上摞
+var BOY_HOLD_DY = 1.3;       // 派的中心比小男孩基准点低多少（晃到最高时派的上沿到了嘴边，但不挡眼睛）
+var BOY_EAT_BOB = 3;          // 上下晃动的幅度（px）
+var BOY_EAT_PERIOD = 1000;   // 晃一个来回要多少毫秒
+var BOY_EAT_NOD = 1.2;       // 头往后仰的程度 = 晃动幅度 × 这个（只在派往上送的那一半：头往后仰，眼睛才不会被派挡住；
+                            // 派放下来的时候头回到原位，不跟着往前伸）
+var BOY_EAT_TILT = 0.05;     // 派跟着前后倾斜的角度（弧度）= 晃动幅度 × 这个
+var BOY_PIE_GAP = 16;        // 两个派之间隔多远
+var BOY_HAND_DX = 12;        // 手离派中心多远（扒在派的两侧边上）
+var BOY_HAND_DY = -1;        // 手比派中心高多少
+var BOY_SKIN = [240, 200, 160];
+
+// 小男孩手里现在捧着几个派
+function countBoyPies() {
+  var n = 0;
+  for (var i = 0; i < pies.length; i++) {
+    if (pies[i].location === "boy") n++;
+  }
+  return n;
+}
+// 此刻的晃动：-BOY_EAT_BOB（往上送）~ +BOY_EAT_BOB（放下来）
+function boyEatBob() {
+  return sin(millis() / BOY_EAT_PERIOD * TWO_PI) * BOY_EAT_BOB;
+}
+// 晃动对应的头部偏移：派往上送（bob < 0）时头往后仰（往上抬），派放下来时头不动
+function boyEatNod(bob) {
+  return Math.min(bob, 0) * BOY_EAT_NOD;
+}
+// 一共 n 个派时第 k 个（从 0 数）固定在哪儿（不含晃动）
+function boyPieSlot(k, n) {
+  var row, col;
+  if (n <= 2) {
+    row = 0; col = k - (n - 1) / 2;
+  } else {
+    row = Math.floor(k / 3);
+    var inRow = Math.min(3, n - row * 3);          // 这一排有几个（最后一排可能不满 3 个）
+    col = (k % 3) - (inRow - 1) / 2;              // 不满的那一排居中
+  }
+  return { x: boy.x + col * BOY_PIE_GAP, y: boy.y + BOY_HOLD_DY - row * 6, col: col };
+}
+// 小男孩捧着的派的摆法：没有派 -> null；有的话 -> { pies:[{x,y}...], handL, handR }（手在左右两边的派的外侧）
+function boyHoldPose() {
+  var n = countBoyPies();
+  if (n === 0) return null;
+  var bob = boyEatBob(), list = [], minC = 1e9, maxC = -1e9;
+  var tilt = bob * BOY_EAT_TILT, ct = Math.cos(tilt), st = Math.sin(tilt);
+  var cy = boy.y + BOY_HOLD_DY;     // 整捧派以这个点为中心上下晃、前后倾
+  var place = function (dx, dy) { return [boy.x + dx * ct - dy * st, cy + bob + dx * st + dy * ct]; };
+  for (var k = 0; k < n; k++) {
+    var sl = boyPieSlot(k, n);
+    var at = place(sl.x - boy.x, sl.y - cy);
+    list.push({ x: at[0], y: at[1] });
+    minC = Math.min(minC, sl.col); maxC = Math.max(maxC, sl.col);
+  }
+  var span = (maxC - minC) * BOY_PIE_GAP / 2 + BOY_HAND_DX;
+  return { pies: list, bob: bob, tilt: tilt,
+           handL: place(-span, BOY_HAND_DY), handR: place(span, BOY_HAND_DY) };
+}
+
+// ---------------- 咬过的派 ----------------
+// 小男孩吃过的派丢在地上时边上缺一小口：画派的时候把这一块裁掉，露出后面的地面
+var PIE_BITE_R = 4.5;            // 缺口的大小
+var PIE_BITE_X = 12, PIE_BITE_Y = -2;   // 缺口在派的哪一侧（右边中间偏上）
+
 // 把"已经交给小男孩"的派全部放到他脚边地上（每个派独立，横向错开摆成一排）
 // 正在递送中的派也一并放下（否则它会一直追着跑走的小男孩，最后飘进风车里）
 function dropBoyPies() {
@@ -1915,10 +2142,11 @@ function dropBoyPies() {
     }
   }
   for (var j = 0; j < list.length; j++) {
-    var ox = (j - (list.length - 1) / 2) * 22; // 以小男孩为中心左右排开
+    var ox = (j - (list.length - 1) / 2) * 32; // 以小男孩为中心左右排开（间隔 32 > 派宽 30：互不叠着，每个派的缺口都露在外面）
     list[j].location = "ground";               // 变成地上可再次拾取的派
     list[j].x = constrain(boy.x + ox, 20, CANVAS_W - 20);
     list[j].y = boy.y + 4;                     // 贴在他脚边的地面上
+    list[j].bitten = true;                     // 吃过几口：地上这个派缺一小口
   }
 }
 
@@ -1968,13 +2196,23 @@ function drawBoy() {
   }
 
   // 小号的火柴人：蓝褂子梯形上身 + 棕色头发
-  var R = drawStickFigure({ x: boy.x, y: boy.y, shY: boy.y - 5, hipY: boy.y + 9, footY: boy.y + 18,
-    headD: 14, topW: 8, waistW: 6, bodyCol: [70, 130, 180], headCol: [240, 200, 160], phase: walkPhase(boy.x, boy.y), amp: walkAmp('boy', boy.x, boy.y) });
+  // 走动时按方向转身（横着走侧面、竖着走正面）；站住了转回正面朝玩家
+  var st = walkState('boy', boy.x, boy.y, null, { view: 'front' });
+  // 手里捧着派：两条胳膊弯起来扒在派的两侧（手的位置和派一起晃），头往后仰；派和手本身在 drawGivePie 里画
+  var hold = boy.state === "standing" ? boyHoldPose() : null;
+  // 尺寸：头 17、肩宽 10、腰宽 7、躯干 15、腿 10（原来 14 / 8 / 6 / 14 / 9）。脚底固定在 boy.y + 18，往上长：
+  // 肩 y-7、腰 y+8、头心 y-14.5、头顶 y-23（原来 y-18）
+  var R = drawStickFigure({ x: boy.x, y: boy.y, shY: boy.y - 7, hipY: boy.y + 8, footY: boy.y + 18,
+    headD: 17, topW: 10, waistW: 7, bodyCol: [70, 130, 180], headCol: [240, 200, 160], st: st, phase: walkPhase(boy.x, boy.y), amp: st.amp,
+    hands: hold ? [hold.handL, hold.handR] : null, headDY: hold ? boyEatNod(hold.bob) : 0,
+    armCol: hold ? BOY_SKIN : null, armW: 2.6, handR: 2.6, handDot: !hold });
   fill(110, 70, 40);
-  ellipse(R.headX, R.headY - 6, 15, 9);           // 头发（棕色的帽子形头发）
-  fill(40, 40, 50);
-  circle(R.headX - 3, R.headY + 1, 2.6);          // 眼睛
-  circle(R.headX + 3, R.headY + 1, 2.6);
+  ellipse(R.headX, R.headY - 7, 18, 11);          // 头发（棕色的帽子形头发）
+  if (R.view !== 'back') {                         // 背面朝玩家时看不见眼睛
+    fill(40, 40, 50);
+    circle(R.headX - 3.5 + R.face * 2 * R.side, R.headY + 1, 3.2);   // 眼睛（侧面时朝脸的方向偏）
+    circle(R.headX + 3.5 + R.face * 2 * R.side, R.headY + 1, 3.2);
+  }
   noStroke();
 }
 
@@ -2126,7 +2364,7 @@ function startRatLift() {
 
 // 提着老鼠的那只手的位置（绘制和测试共用）
 function getRatLiftHand() {
-  return { x: thief.x + rat.liftSide * 27, y: thief.y - 36 };
+  return { x: thief.x + rat.liftSide * 31, y: thief.y - 42 };
 }
 
 // 处理点击老鼠。返回 true 表示点击被消费
@@ -2140,8 +2378,8 @@ function tryRatClick(mx, my) {
 
   var dx = thief.x - rat.x;
   var dy = thief.y - rat.y;
-  if (dx * dx + dy * dy <= RAT_REACH * RAT_REACH) {
-    // 够得着：直接提起来，不用先走
+  if (crateFlip.phase === "none" && dx * dx + dy * dy <= RAT_REACH * RAT_REACH) {
+    // 够得着：直接提起来，不用先走（正翻进 / 翻出木箱、人在空中时不算够得着，先落地再走过去）
     startRatLift();
     return true;
   }
@@ -2229,7 +2467,7 @@ function drawRatOnGround() {
 }
 
 // 被小偷提着的老鼠 + 那条手臂（画在小偷之后，压在他身上）
-// 手臂：上臂向上抬，前臂水平举在空中；老鼠挂在手里，绕手做简谐摆动
+// 手臂：从肩膀到手的一条黑色直线，无弯曲；老鼠挂在手里，绕手做简谐摆动
 function drawRatLift() {
   if (rat.state !== "lifting") {
     return;
@@ -2237,12 +2475,10 @@ function drawRatLift() {
   var hand = getRatLiftHand();
   var side = rat.liftSide;
 
-  // 上臂（从肩膀斜着抬起来）
-  stroke(50, 50, 65);
-  strokeWeight(4);
-  line(thief.x + side * 5, thief.y - 12, thief.x + side * 13, thief.y - 36);
-  // 前臂（水平举在空中）
-  line(thief.x + side * 13, thief.y - 36, hand.x, hand.y);
+  // 手臂：从肩膀直接到手的一条黑色直线，无弯曲
+  stroke(STICK_LINE[0], STICK_LINE[1], STICK_LINE[2]);
+  strokeWeight(STICK_ARM_W);
+  line(thief.x + side * 5, thief.y - 15, hand.x, hand.y);
   noStroke();
 
   // 手
@@ -2260,6 +2496,51 @@ function drawRatLift() {
   translate(-(8 + RAT_TAIL_LEN), RAT_TAIL_TIP_DY); // 尾巴尖正好对到手上，身体垂在下面
   drawRatBody(0, 0, true, RAT_TAIL_LEN); // 头朝下 = 被倒提着
   pop();
+}
+
+// ============================================================
+// 取派的动画（向上伸出双臂抓派，然后收回胸口）
+// ============================================================
+
+// 画取派动画：双手臂从两个肩膀向上伸到派的原位置，再带着派收回到胸口
+// 阶段1 (t<0.5)：双手臂从肩膀伸到派原位置，派原地不动
+// 阶段2 (t>=0.5)：双手臂带着派从原位置收回胸口
+function drawPieLift() {
+  if (pieLift.phase !== "lifting" || !pieLift.pie) {
+    return;
+  }
+  var t = constrain((millis() - pieLift.startAt) / PIE_LIFT_TIME, 0, 1);
+  var fromX = pieLift.fromX, fromY = pieLift.fromY;
+  var chestX = thief.x, chestY = thief.y + PIE_LIFT_CHEST_Y;
+  var shY = thief.y - 17;                       // 肩膀 y
+  var shLX = thief.x - THIEF_TOP_W / 2;          // 左肩 x
+  var shRX = thief.x + THIEF_TOP_W / 2;          // 右肩 x
+
+  var handX, handY, pieX, pieY;
+  if (t < 0.5) {
+    // 阶段1：手从肩膀伸向派的原位置（两肩同时向中间收拢到一点），派不动
+    var s = t * 2;                              // 0 -> 1
+    handX = thief.x + (fromX - thief.x) * s;
+    handY = shY + (fromY - shY) * s;
+    pieX = fromX; pieY = fromY;
+  } else {
+    // 阶段2：手带着派从原位置收回到胸口
+    var s = (t - 0.5) * 2;                      // 0 -> 1
+    handX = fromX + (chestX - fromX) * s;
+    handY = fromY + (chestY - fromY) * s;
+    pieX = handX; pieY = handY;
+  }
+
+  // 两条胳膊（黑色直线），从两个肩膀画到手的位置
+  stroke(STICK_LINE[0], STICK_LINE[1], STICK_LINE[2]);
+  strokeWeight(STICK_ARM_W);
+  strokeCap(ROUND);
+  line(shLX, shY, handX, handY);
+  line(shRX, shY, handX, handY);
+  noStroke();
+
+  // 派（在原位置 / 跟着手走）
+  drawPieAt(pieX, pieY);
 }
 
 // ============================================================
@@ -2493,14 +2774,20 @@ function tryPieClick(mx, my) {
 
     var dx = thief.x - p.x;
     var dy = thief.y - p.y;
-    if (dx * dx + dy * dy < PIE_REACH * PIE_REACH) {
+    if (crateFlip.phase === "none" && dx * dx + dy * dy < PIE_REACH * PIE_REACH) {   // 空中（翻木箱）不算够得着
       // 够得着：拾取。小偷同一时间只能拿一个派
       if (hasCarriedPie()) {
         showFeedback("小偷手里已经拿着一个派了，先放下或送出去");
         return true;
       }
       var wasOnSill = (p.location === "sill");
-      p.location = "carried";
+      // 开始取派动画：向上伸出双臂抓派，然后收回胸口；动画结束才算"到手"
+      pieLift.phase = "lifting";
+      pieLift.startAt = millis();
+      pieLift.pie = p;
+      pieLift.fromX = p.x;
+      pieLift.fromY = p.y;
+      p.location = "lifting";
       showFeedback("小偷拿到了派！");
       if (wasOnSill) {
         onSillPieTaken(); // 窗台上的派消失 -> 触发厨师剧情
@@ -2531,7 +2818,7 @@ function tryThiefClick(mx, my) {
   if (thief.hidingInCrate || thief.inHouse) {
     return false; // 藏起来/在屋里时不响应"点小偷"
   }
-  if (dist(mx, my, thief.x, thief.y - 10) < THIEF_CLICK_R) {
+  if (dist(mx, my, thief.x, thief.y - 14) < THIEF_CLICK_R) {      // 以胸口（y-14）为圆心
     if (hasCarriedPie()) {
       // 直接把派放到身前（右手边地上），不再经过"头顶"环节
       // 地上已经有派时往右错开一点，避免完全叠在一起
@@ -2539,6 +2826,7 @@ function tryThiefClick(mx, my) {
       carried.location = "ground";
       carried.x = constrain(thief.x + 28 + countGroundPies() * 18, 20, CANVAS_W - 20);
       carried.y = thief.y;
+      cancelPieLift();   // 取派动画也一并取消
       pendingGive = false;
       showFeedback("小偷把派放在了身前");
     } else {
@@ -2561,7 +2849,7 @@ function tryGivePieClick(mx, my) {
   }
   // 圆心在小男孩头顶上方
   var bx = boy.x;
-  var by = boy.y - 40;
+  var by = boy.y - 48;      // 头顶（y-23）上方
   if (dist(mx, my, bx, by) < BOY_GIVE_CLICK_R) {
     // 让小偷走到小男孩身前的交派站位
     pendingGive = true;
@@ -2605,6 +2893,7 @@ function updatePieGive() {
       carried.location = "handing";
       carried.x = thief.x;
       carried.y = thief.y - 2;
+      cancelPieLift();   // 取派动画也一并取消
       showFeedback("小偷把派递给了小男孩");
     }
   }
@@ -2621,8 +2910,10 @@ function updatePieGive() {
       p.y = constrain(p.y, GROUND_TOP, 560);
       continue;
     }
-    var tx = boy.x;
-    var ty = boy.y; // 小男孩胸口的高度
+    var nBoy = countBoyPies();
+    var slot = boyPieSlot(nBoy, nBoy + 1);        // 到了就是第 nBoy+1 个派：落在手里该在的位置（跟着晃）
+    var tx = slot.x;
+    var ty = slot.y + boyEatBob();
     var dx = tx - p.x;
     var dy = ty - p.y;
     var d = sqrt(dx * dx + dy * dy);
@@ -2644,9 +2935,11 @@ function updatePieGive() {
 // ============================================================
 
 function updateGame() {
-  moveThief();      // 小偷移动 + 碰撞
+  moveThief();      // 小偷移动 + 碰撞（翻进 / 翻出木箱的那一段也在里面推进）
+  checkCrateArrival(); // 点了木箱、人已走到落脚点：开始往箱子里翻
   updateCakeSteal();// 偷橱窗蛋糕的流程（店里那段穿墙，自己改坐标）
   checkDoorEntry(); // 一键进门：到门前自动开门走进去
+  updatePieLift();  // 取派动画（向上伸手抓 -> 收回胸口）
   updatePieGive();  // 送派给小男孩的流程（走到位 + 交派动画）
   updatePlanePick(); // 捡纸飞机的流程（走到纸飞机旁 + 弯腰伸手）
   updateBaker();    // 厨师剧情状态机
@@ -2840,12 +3133,20 @@ function resetLevel() {
   thief.inBakery = false;
   thief.inBush = false;
   resetThiefPath();
+  // 没有"正翻进 / 翻出木箱"的半截动作，也没有"要去箱子"的念头
+  crateFlip.phase = "none";
+  crateFlip.leaveAfter = false;
+  crateWant = "none";
 
   // 橱窗蛋糕：重新长回来，偷蛋糕的流程也清空
   cake.stolen = false;
   cakeSteal.phase = "none";
   cakeSteal.startAt = 0;
   cakeSteal.caughtAt = 0;
+
+  // 取派动画也清空
+  pieLift.phase = "none";
+  pieLift.pie = null;
 
   // 逃跑：取消"正往外冲"的状态
   escape.active = false;
@@ -2906,7 +3207,7 @@ function resetLevel() {
 
   // 风车二层的窗户关回去，纸飞机收走，"捡过纸飞机"也清零
   millWindowOpen = false;
-  plane.state = "none";
+  paperPlane.state = "none";
   planeTaken = false;
   cancelPlanePick();
 
@@ -2957,6 +3258,11 @@ function drawGame() {
   drawSkyAndGround();
   drawWindmill();
   drawBakery();      // 含开着的窗户 + 窗台
+  // 躲在木箱里 / 正在翻进翻出：人画在木箱后面那一层，箱子正面挡住身体（见 thiefBehindCrate）
+  var thiefBehind = thiefBehindCrateNow();
+  if (thiefBehind) {
+    drawThief();
+  }
   drawCrate();       // 木箱
   drawDoors();
   drawGroundLine();  // 地面边线压在房子和门的底边之上，线才是连续的
@@ -2973,10 +3279,11 @@ function drawGame() {
   drawDisplayAwning();     // 橱窗的棚顶：一半搭在橱窗顶上，画在橱窗所有东西之后
   drawBakerAlert();  // 发现蛋糕不见：橱窗里厨师头右上角的红色感叹号（画在最上层）
   drawScoldMarks();  // 责骂小男孩时：头部前方的摇摆锯齿线 + 红色感叹号
-  if (!escape.active) {
+  if (!escape.active && !thiefBehind) {
     drawThief();
   }
   drawRatLift();     // 被小偷提着尾巴、左右摆动的老鼠（手臂压在小偷身上）
+  drawPieLift();     // 取派动画：向上伸出的双臂 + 移动中的派（压在小偷身上）
   drawRatSill();     // 窗口上方的白圆（里面是老鼠）+ 抬手甩老鼠 + 窗台上的老鼠
   // 草丛画在小偷之后：小偷站在草丛里的那部分被草丛遮住，只从顶端露出一点脑袋
   drawBush();
@@ -3044,6 +3351,48 @@ function groundFoot(xa, xb, yTop) {
   vertex(xb, yTop);
   groundVertices(xb, xa);
   endShape(CLOSE);
+}
+
+// ---------------- 白色勾边（贴纸风格） ----------------
+// 房子、木箱、木牌的外轮廓外侧都加一圈白边，和草丛的白边（BUSH_OUTLINE_W）是同一个做法：
+// 先沿着轮廓画一条更粗的白线（线宽 = 本体那条线的线宽 + 2×WHITE_EDGE_W），再把本体盖上去，
+// 露在外面的正好是 WHITE_EDGE_W 宽的一圈。拐角都是圆的；线头那一端：
+//   roundCap = true  -> 圆头（本体那头也是圆的，比如屋檐的端头，白边跟着它一起变圆）
+//   roundCap = false -> 平头（接到地面线、或者被别的部件压住的那一头不会多探出去一截）
+var WHITE_EDGE_W = 2;                  // 白边的粗细
+var WHITE_EDGE_COL = [255, 255, 255];  // 白边的颜色
+
+// 沿 pts（不闭合的折线）画白色粗线：w = 本体那条线的线宽（本体是一条没有描边的边就传 0）
+// 注意：p5 没有 BUTT 常量，strokeCap() 也只认 ROUND / SQUARE / PROJECT（传别的会被悄悄忽略），
+// 所以平头线帽直接设画布上下文，画完再恢复成 p5 的默认值 ROUND
+function setLineCapFlat(flat) {
+  var ctx = (typeof drawingContext !== "undefined") ? drawingContext : null;
+  if (ctx) ctx.lineCap = flat ? "butt" : "round";
+}
+
+function whiteEdgePath(pts, w, roundCap) {
+  noFill();
+  stroke(WHITE_EDGE_COL[0], WHITE_EDGE_COL[1], WHITE_EDGE_COL[2]);
+  strokeWeight(w + 2 * WHITE_EDGE_W);
+  strokeJoin(ROUND);
+  setLineCapFlat(!roundCap);
+  beginShape();
+  for (var i = 0; i < pts.length; i++) vertex(pts[i][0], pts[i][1]);
+  endShape();
+  setLineCapFlat(false);
+  noStroke();
+}
+
+// 一个矩形（可以是圆角矩形）的外圈白边：w = 本体描边的线宽
+function whiteEdgeRect(x, y, w, h, r, lineW) {
+  noFill();
+  stroke(WHITE_EDGE_COL[0], WHITE_EDGE_COL[1], WHITE_EDGE_COL[2]);
+  strokeWeight(lineW + 2 * WHITE_EDGE_W);
+  strokeJoin(ROUND);
+  setLineCapFlat(true);
+  if (r) rect(x, y, w, h, r); else rect(x, y, w, h);
+  setLineCapFlat(false);
+  noStroke();
 }
 
 // ---------------- 面包店的白/棕分界线 + 木框架构 ----------------
@@ -3385,6 +3734,16 @@ function roofInward(pts, i) {
 // 黄色檐板下面的棕色木条：檐板是 9px 粗的描边（中心线两侧各 4.5px），
 // 这条木条从 4.5px 处（黄板的下沿）起，再往墙里 EAVE_WOOD_T px，整条紧贴着檐板
 var EAVE_WOOD_T = 7;
+// 檐板里侧木条的端头：从檐口端点 pe 沿"往墙里"的方向 4.5px（= near，黄板的内沿）到 4.5 + EAVE_WOOD_T（= far）。
+//   方向 = roofInward 里用的那段屋坡 a -> b 的法线（左端 = EAVE_L -> CREASE，右端 = RIDGE -> EAVE_R）。
+//   画白色勾边时要用（见 drawBakery）
+function eaveWoodEnd(pe, a, b) {
+  var len = Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+  var d = { x: -(b.y - a.y) / len, y: (b.x - a.x) / len };
+  return { near: { x: pe.x + d.x * 4.5, y: pe.y + d.y * 4.5 },
+           far:  { x: pe.x + d.x * (4.5 + EAVE_WOOD_T), y: pe.y + d.y * (4.5 + EAVE_WOOD_T) } };
+}
+
 function drawEaveBoard(p0, p1, p2, p3) {
   var pts = [p0, p1, p2, p3];
   var near = [], far = [];
@@ -3431,6 +3790,18 @@ function drawBakery() {
   var RIDGE  = { x: 246, y: 90  };   // 屋脊：墙中心（原作 302/305 ≈ 正中）
   var EAVE_R = { x: 420, y: 197 };   // 右檐口：落在右墙顶角上（原作不外挑）
   var WALL_L = 80, WALL_R = 420, BASE_Y = 380;
+
+  // ---- 白色勾边：先画在所有东西下面（地面线最后压在底边那一截上）----
+  // 左墙 + 挑檐的下沿：从地面往上到檐尖；右墙：从地面往上到檐口。底边贴着地面线的那头是平头
+  whiteEdgePath([[WALL_L, groundY(WALL_L)], [WALL_L, EAVE_L.y], [EAVE_L.x, EAVE_L.y]], 0, false);
+  whiteEdgePath([[WALL_R, groundY(WALL_R)], [WALL_R, EAVE_R.y]], 0, false);
+  // 屋檐：黄板 9px 粗，白边要画在黄板的外侧，所以线宽是 9 + 4；两端是圆头，和黄板的圆头一样
+  whiteEdgePath([[EAVE_L.x, EAVE_L.y], [CREASE.x, CREASE.y], [RIDGE.x, RIDGE.y], [EAVE_R.x, EAVE_R.y]], 9, true);
+  // 黄板里侧那根棕色木条（见 drawEaveBoard）的两头探出黄板圆头下面一小截，白边也要包住它们：
+  // 沿木条的两个端头各画一小段白线（far 那头是圆头）
+  var tipL = eaveWoodEnd(EAVE_L, EAVE_L, CREASE), tipR = eaveWoodEnd(EAVE_R, RIDGE, EAVE_R);
+  whiteEdgePath([[tipL.near.x, tipL.near.y], [tipL.far.x, tipL.far.y]], 0, true);
+  whiteEdgePath([[tipR.near.x, tipR.near.y], [tipR.far.x, tipR.far.y]], 0, true);
 
   // 墙体 + 山墙：一个整体多边形
   // （地面左 -> 地面右 -> 右墙顶 -> 屋脊 -> 折角 -> 左檐尖 -> 檐底 -> 左墙）
@@ -4037,7 +4408,7 @@ var PLANE_LAND_DROP = 22;                  // 落点比地面线低多少：落�
 var PLANE_SETTLE_T = 0.45;                  // 落地后颠一下用多久
 var PLANE_REST_ANG = Math.PI - 0.18;       // 停在地上时机头的朝向（朝左，机头微微扎地）
 var PLANE_CLICK_R = 24;                     // 点纸飞机的判定半径
-var plane = { state: "none"};             // 纸飞机：none 没有 / fly 飞行中 / landed 落地
+var paperPlane = { state: "none"};             // 纸飞机：none 没有 / fly 飞行中 / landed 落地
 var planeTaken = false;                    // 小偷已经捡到过纸飞机（代码里记住；重新开始关卡时清零）
 
 // ---------------- 小偷捡纸飞机 ----------------
@@ -4062,7 +4433,7 @@ function planePickSpot(px, py) {
 
 // 点纸飞机：只有落了地的能点。返回 true 表示这次点击被消费
 function tryPlaneClick(mx, my) {
-  if (plane.state !== "landed") return false;
+  if (paperPlane.state !== "landed") return false;
   var p = planeRestPos();
   if (dist(mx, my, p[0], p[1]) > PLANE_CLICK_R) return false;
   if (planePick.state === "pick") {
@@ -4099,7 +4470,7 @@ function updatePlanePick() {
     if (thief.moving) return;
     // 站定的地方不是站位（玩家中途改了目的地，或者被墙挡住了）：这次捡拾作废
     if (Math.abs(thief.x - planePick.spot[0]) > 0.5 || Math.abs(thief.y - planePick.spot[1]) > 0.5 ||
-        plane.state !== "landed") {
+        paperPlane.state !== "landed") {
       planePick.state = "none";
       return;
     }
@@ -4109,8 +4480,8 @@ function updatePlanePick() {
   }
   // pick
   var t = (millis() - planePick.t0) / 1000;
-  if (t >= PLANE_PICK_REACH_T && plane.state !== "none") {
-    plane.state = "none";          // 手够到了：纸飞机消失，记在代码里
+  if (t >= PLANE_PICK_REACH_T && paperPlane.state !== "none") {
+    paperPlane.state = "none";          // 手够到了：纸飞机消失，记在代码里
     planeTaken = true;
     showFeedback("小偷捡起了纸飞机");
   }
@@ -4134,16 +4505,19 @@ function planePickBend() {
 // 弯腰时肩膀的位置：靠纸飞机那一侧的肩膀（dir 是小偷站的方位，所以是 -dir 那边的肩膀），
 // 离腰 (y+6) 偏 (-dir*9, -14)，跟着上半身一起转（弯腰的角度朝纸飞机那侧，见 thiefStick）
 function planePickShoulder(bend) {
-  var a = PLANE_PICK_BEND * bend, dir = planePick.dir;
-  return [thief.x - dir * (9 * cos(a) + 14 * sin(a)),
-          thief.y + 6 + 9 * sin(a) - 14 * cos(a)];
+  var a = PLANE_PICK_BEND * bend, f = -planePick.dir, c = Math.cos(a), s = Math.sin(a);
+  // 腰 (y + 腿长以下 ...) 往上（躯干 - 2 + 4）、往脸的方向 1px，跟着上半身一起转
+  var hipY = thief.y + 18 - THIEF_LEG, up = THIEF_TORSO - 2 + 4;
+  return [thief.x + f * c + up * s, hipY + f * s - up * c];
 }
 
 // 弯腰时手的位置：从肩膀伸向纸飞机（越弯越够得着；够到之后停在纸飞机原来的位置，再跟着身子回来）
+function planePickTarget() {
+  return [planePick.planeAt[0], planePick.planeAt[1] + 2];
+}
 function planePickHand(bend) {
-  var s = planePickShoulder(bend);
-  var tx = planePick.planeAt[0], ty = planePick.planeAt[1] + 2;
-  return [s[0] + (tx - s[0]) * bend, s[1] + (ty - s[1]) * bend];
+  var s = planePickShoulder(bend), t = planePickTarget();
+  return [s[0] + (t[0] - s[0]) * bend, s[1] + (t[1] - s[1]) * bend];
 }
 
 function millWinCenter() {
@@ -4167,32 +4541,32 @@ function planeSpiralExit(c) {
 
 function launchPlane() {
   var c = millWinCenter(), P = planeSpiralExit(c);
-  plane.state = "fly";
-  plane.t0 = millis();
-  plane.c = c;
-  plane.p0 = P;
-  plane.land = [PLANE_LAND_X, groundY(PLANE_LAND_X) + PLANE_LAND_DROP];
-  plane.vx = (plane.land[0] - P[0]) / PLANE_GLIDE_T;                         // 水平方向匀速（滑翔）
+  paperPlane.state = "fly";
+  paperPlane.t0 = millis();
+  paperPlane.c = c;
+  paperPlane.p0 = P;
+  paperPlane.land = [PLANE_LAND_X, groundY(PLANE_LAND_X) + PLANE_LAND_DROP];
+  paperPlane.vx = (paperPlane.land[0] - P[0]) / PLANE_GLIDE_T;                         // 水平方向匀速（滑翔）
   // 竖直方向：先往上抛再落下，重力加速度按"正好 GLIDE_T 秒后落到落点"反推
-  plane.g = 2 * (plane.land[1] - P[1] - PLANE_GLIDE_VY0 * PLANE_GLIDE_T) / (PLANE_GLIDE_T * PLANE_GLIDE_T);
-  plane.trail = [];
-  plane.impactAng = Math.atan2(plane.vLandY(), plane.vx);
+  paperPlane.g = 2 * (paperPlane.land[1] - P[1] - PLANE_GLIDE_VY0 * PLANE_GLIDE_T) / (PLANE_GLIDE_T * PLANE_GLIDE_T);
+  paperPlane.trail = [];
+  paperPlane.impactAng = Math.atan2(paperPlane.vLandY(), paperPlane.vx);
 }
 // 落地那一瞬竖直方向的速度
-plane.vLandY = function () { return PLANE_GLIDE_VY0 + plane.g * PLANE_GLIDE_T; };
+paperPlane.vLandY = function () { return PLANE_GLIDE_VY0 + paperPlane.g * PLANE_GLIDE_T; };
 
 // 纸飞机在时刻 t（秒，从放出算起）的位置 [x, y]
 function planePos(t) {
   var T1 = PLANE_SPIRAL_T, T2 = PLANE_GLIDE_T;
-  if (t <= T1) return planeSpiral(plane.c, Math.max(0, t) / T1);
+  if (t <= T1) return planeSpiral(paperPlane.c, Math.max(0, t) / T1);
   if (t <= T1 + T2) {
     var u = t - T1;
-    return [plane.p0[0] + plane.vx * u, plane.p0[1] + PLANE_GLIDE_VY0 * u + 0.5 * plane.g * u * u];
+    return [paperPlane.p0[0] + paperPlane.vx * u, paperPlane.p0[1] + PLANE_GLIDE_VY0 * u + 0.5 * paperPlane.g * u * u];
   }
   // 落地后：再往前蹭一小段，同时上下颠一下（越颠越小），然后停住
   var v = Math.min(1, (t - T1 - T2) / PLANE_SETTLE_T);
   var e = 1 - (1 - v) * (1 - v);                                           // 减速滑行
-  return [plane.land[0] + plane.vx * 0.12 * e, plane.land[1] - 7 * Math.sin(Math.PI * v) * (1 - v)];
+  return [paperPlane.land[0] + paperPlane.vx * 0.12 * e, paperPlane.land[1] - 7 * Math.sin(Math.PI * v) * (1 - v)];
 }
 
 // 时刻 t 的机头朝向：飞行中顺着速度方向（前后各取一点求方向），落地后逐渐转到停住的姿势
@@ -4200,43 +4574,43 @@ function planeAngle(t) {
   var T1 = PLANE_SPIRAL_T, T2 = PLANE_GLIDE_T, h = 0.012;
   if (t <= T1) {
     // 螺旋段：起点附近进度很慢，前后各取 1/200 圈来求方向，免得速度太小时方向乱跳
-    var u = Math.max(0, t) / T1, a = planeSpiral(plane.c, Math.max(0, u - 0.005)), b = planeSpiral(plane.c, Math.min(1, u + 0.005));
+    var u = Math.max(0, t) / T1, a = planeSpiral(paperPlane.c, Math.max(0, u - 0.005)), b = planeSpiral(paperPlane.c, Math.min(1, u + 0.005));
     return Math.atan2(b[1] - a[1], b[0] - a[0]);
   }
   if (t <= T1 + T2) {
     var u2 = t - T1;
-    return Math.atan2(PLANE_GLIDE_VY0 + plane.g * u2, plane.vx);
+    return Math.atan2(PLANE_GLIDE_VY0 + paperPlane.g * u2, paperPlane.vx);
   }
   var v = Math.min(1, (t - T1 - T2) / PLANE_SETTLE_T), e = 1 - (1 - v) * (1 - v) * (1 - v);
-  return plane.impactAng + (PLANE_REST_ANG - plane.impactAng) * e;
+  return paperPlane.impactAng + (PLANE_REST_ANG - paperPlane.impactAng) * e;
 }
 
 function drawPaperPlane() {
-  if (plane.state === "none") return;
+  if (paperPlane.state === "none") return;
   var T1 = PLANE_SPIRAL_T, T2 = PLANE_GLIDE_T;
-  var t = (millis() - plane.t0) / 1000;
-  if (t >= T1 + T2 + PLANE_SETTLE_T) plane.state = "landed";
+  var t = (millis() - paperPlane.t0) / 1000;
+  if (t >= T1 + T2 + PLANE_SETTLE_T) paperPlane.state = "landed";
   var p = planePos(t), ang = planeAngle(t);
 
   // 飞行轨迹：一条淡淡的红线，拖着尾巴（越来越淡），落地停稳 1 秒后消失
-  if (plane.state === "fly") {
-    plane.trail.push([p[0], p[1], t]);
+  if (paperPlane.state === "fly") {
+    paperPlane.trail.push([p[0], p[1], t]);
   }
-  if (plane.trail && plane.trail.length > 1 && t < T1 + T2 + PLANE_SETTLE_T + 1) {
+  if (paperPlane.trail && paperPlane.trail.length > 1 && t < T1 + T2 + PLANE_SETTLE_T + 1) {
     noFill();
     strokeJoin(ROUND);
     var age = t - (T1 + T2 + PLANE_SETTLE_T);                              // 停稳之后多久
-    for (var i = 1; i < plane.trail.length; i++) {
+    for (var i = 1; i < paperPlane.trail.length; i++) {
       var fade = age > 0 ? Math.max(0, 1 - age) : 1;                        // 停稳后整条淡出
       stroke(PLANE_FILL[0], PLANE_FILL[1], PLANE_FILL[2], 70 * fade);
       strokeWeight(1.2);
-      line(plane.trail[i - 1][0], plane.trail[i - 1][1], plane.trail[i][0], plane.trail[i][1]);
+      line(paperPlane.trail[i - 1][0], paperPlane.trail[i - 1][1], paperPlane.trail[i][0], paperPlane.trail[i][1]);
     }
     noStroke();
   }
 
   // 落地后贴着地面的一小片影子
-  if (plane.state !== "fly" || t > T1 + T2) {
+  if (paperPlane.state !== "fly" || t > T1 + T2) {
     noStroke();
     fill(60, 50, 40, 60);
     ellipse(p[0] - 2, p[1] + 6, 24, 5);
@@ -4272,7 +4646,7 @@ function tryMillWindowClick(mx, my) {
     showFeedback("窗户打开了！再点一下窗里的黑色，放飞纸飞机");
     return true;
   }
-  if (plane.state === "fly") {
+  if (paperPlane.state === "fly") {
     showFeedback("纸飞机还在飞呢，等它落地再放一架");
     return true;
   }
@@ -4301,6 +4675,14 @@ var MILL_BRACE_T = 9;     // 斜长条的厚度
 var MILL_STUD_T = 7;      // 两根竖枨的厚度
 var MILL_ROOF_T = 9;      // 红色檐边的线宽
 var MILL_ROOF_HOOK = 8;   // 红色檐边右端往下勾多少（搭在右竖木框的顶端外侧）
+
+// 一层墙的斜边在高度 yy 处的 x：上窄下略宽（左边 X(500)->X(490)，右边 X(640)->X(638)）。
+// 画白色勾边时要知道横带 / 石脚的边到哪里被一层的墙压住
+function millGroundFloorEdgeX(side, yy) {
+  var top = millY(172);
+  var xTop = millX(side < 0 ? 500 : 640), xBot = millX(side < 0 ? 490 : 638);
+  return xTop + (xBot - xTop) * (yy - top) / (groundY(xBot) - top);
+}
 
 // 白色部分（二层墙 + 山墙）的五个角：左下 -> 左上 -> 屋脊 -> 右上 -> 右下
 function millGablePts() {
@@ -4470,6 +4852,10 @@ function drawWindmill() {
   // ---- 一层（落在石脚上）：上窄下略宽的两侧微斜 ----
   // 顶边做到 Y(172)，和二层底边重叠 12px —— 两层之间不留缝；底边顺着地面曲线
   // 原作这半截在阴影里，比二层白墙深一档（暖灰），这个色差就是"出挑"的读法
+  // 白色勾边：一层的两条斜边（上头被楼板横带盖住、下头被石脚盖住，两头都是平头）
+  whiteEdgePath([[X(490), groundY(X(490))], [X(500), Y(172)]], 0, false);
+  whiteEdgePath([[X(638), groundY(X(638))], [X(640), Y(172)]], 0, false);
+
   fill(211, 193, 165);
   beginShape();
   vertex(X(490), groundY(X(490)));
@@ -4486,13 +4872,24 @@ function drawWindmill() {
   drawMillLowerTimber();
 
   // 石脚：贴地那一圈浅色基座（原作地面处有一条淡淡的白边），底边也顺着地面
+  // 白色勾边：只画探出一层墙外面的那一小截上沿 + 左右两头（上沿的另一头被一层墙压住，是平头）
+  whiteEdgePath([[X(486), groundY(X(486))], [X(486), Y(300)], [millGroundFloorEdgeX(-1, Y(300)), Y(300)]], 0, false);
+  whiteEdgePath([[X(642), groundY(X(642))], [X(642), Y(300)], [millGroundFloorEdgeX(1, Y(300)), Y(300)]], 0, false);
   fill(232, 220, 202);
   groundFoot(X(486), X(642), Y(300));
 
   // ---- 楼板 / 出挑：比二层两侧各宽 7px 的一条深色横带 ----
   // 注意高度要写成正数：之前写成 Y(172) - Y(181) = -12，横带整条没画出来，两层之间露出一条天空
+  // 白色勾边：横带探出上下两层墙的那些边（上沿两端 + 两头 + 下沿两端），下沿中间被一层墙压住 -> 平头
+  whiteEdgePath([[millGroundFloorEdgeX(-1, Y(181)), Y(181)], [X(480), Y(181)], [X(480), Y(172)],
+                 [X(657), Y(172)], [X(657), Y(181)], [millGroundFloorEdgeX(1, Y(181)), Y(181)]], 0, false);
   fill(158, 138, 112);
   rect(X(480), Y(172), X(657) - X(480), Y(181) - Y(172));
+
+  // ---- 白色勾边：二层两侧竖边（下头压在楼板横带上，平头）；两条坡上盖着红檐边，白边画在红檐外侧 ----
+  var G = millGablePts();
+  whiteEdgePath([[G[0][0], G[0][1]], [G[1][0], G[1][1]], [G[2][0], G[2][1]], [G[3][0], G[3][1]], [G[4][0], G[4][1]]], 0, false);
+  whiteEdgePath(millRoofLine(), MILL_ROOF_T, true);
 
   // ---- 二层 + 山墙：白灰泥墙，整块多边形 ----
   fill(246, 242, 232);
@@ -4606,6 +5003,9 @@ function cratePlanks() {
 }
 
 function drawCrate() {
+  // 白色勾边：外框是 3px 深棕描边，白边画在它外侧（3 + 4 粗），箱子本体盖上去
+  whiteEdgeRect(crate.x, crate.y, crate.w, crate.h, 0, 3);
+
   // 缝和错开的地方：先把箱子内部整块填成深棕色，木板盖上去，露出来的就是缝
   fill(CRATE_GAP_FILL[0], CRATE_GAP_FILL[1], CRATE_GAP_FILL[2]);
   rect(crate.x + 1, crate.y + 1, crate.w - 2, crate.h - 2);
@@ -4797,7 +5197,7 @@ function drawPie() {
   for (var i = 0; i < pies.length; i++) {
     var p = pies[i];
     if (p.location === "sill" || p.location === "ground") {
-      drawPieAt(p.x, p.y);
+      drawPieAt(p.x, p.y, p.bitten === true);
     }
   }
 }
@@ -4806,7 +5206,7 @@ function drawPie() {
 //   1) 小偷拿着派靠近小男孩时 -> 小男孩头顶白色实心圆（比派大一点点，内含派图案）
 //   2) 派在 handing / boy 状态 -> 派画在当前位置（小偷/小男孩胸前）
 function drawGivePie() {
-  // 先数一下已经交给小男孩的派有几个，用来把它们横向错开摆成一排
+  // 先数一下已经交给小男孩的派有几个，用来排位置
   var boyTotal = 0;
   for (var i = 0; i < pies.length; i++) {
     if (pies[i].location === "boy") {
@@ -4816,22 +5216,36 @@ function drawGivePie() {
 
   // 逐个画出递送中的派和小男孩收下的派（互不影响）
   var boyIndex = 0;
+  var hold = boyTotal > 0 && boy.state === "standing" ? boyHoldPose() : null;
   for (var j = 0; j < pies.length; j++) {
     var p = pies[j];
     if (p.location === "handing") {
       drawPieAt(p.x, p.y); // 正在飞过去的派，画在当前位置
     } else if (p.location === "boy") {
-      // 已交给小男孩：以胸口为中心横向错开，每个派间隔 12 像素
-      var ox = (boyIndex - (boyTotal - 1) / 2) * 12;
-      drawPieAt(p.x + ox, p.y);
+      if (hold) {
+        // 捧在手里：位置由 boyHoldPose 决定（胳膊已经弯到那儿了），跟着一起前后倾
+        drawPieAt(hold.pies[boyIndex].x, hold.pies[boyIndex].y, false, hold.tilt);
+      } else {
+        // 还没站定（转身中）：先在胸口摆一排，站定后捧起来
+        var ox = (boyIndex - (boyTotal - 1) / 2) * 12;
+        drawPieAt(p.x + ox, p.y);
+      }
       boyIndex = boyIndex + 1;
     }
+  }
+  // 两只手扒在最外边两个派的侧面（压在派之上，看着是"捧着"）
+  if (hold) {
+    noStroke();
+    fill(BOY_SKIN[0], BOY_SKIN[1], BOY_SKIN[2]);
+    circle(hold.handL[0], hold.handL[1], 5.2);
+    circle(hold.handR[0], hold.handR[1], 5.2);
+    noStroke();
   }
 
   // 白色实心圆提示：圆心在小男孩头顶上方
   if (canShowGiveBubble()) {
     var bx = boy.x;
-    var by = boy.y - 40;
+    var by = boy.y - 48;      // 头顶（y-23）上方
     // 白色实心圆（直径 44，只比派大一圈）
     noStroke();
     fill(255);
@@ -4847,8 +5261,25 @@ function drawGivePie() {
   }
 }
 
-// 画一个派
-function drawPieAt(px, py) {
+// 画一个派。bitten = true 时边上缺一小口（小男孩吃过）；tilt = 倾斜角度（弧度，捧在手里前后晃的时候用）
+function drawPieAt(px, py, bitten, tilt) {
+  var ctx = (typeof drawingContext !== "undefined" && drawingContext) ? drawingContext : null;
+  var cut = bitten && ctx && typeof ctx.clip === "function" && typeof ctx.arc === "function";   // 测试替身没有 arc：就当没缺口
+  var tilted = !!tilt;
+  if (tilted) {              // 以派中心为轴转
+    push();
+    translate(px, py);
+    rotate(tilt);
+    translate(-px, -py);
+  }
+  if (cut) {
+    // 咬过的缺口：裁剪区域 = 派周围的一块，挖掉一个圆；画完 restore 还原
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(px - 20, py - 20, 40, 40);
+    ctx.arc(px + PIE_BITE_X, py + PIE_BITE_Y, PIE_BITE_R, 0, TWO_PI);
+    ctx.clip("evenodd");
+  }
   // 派皮边缘
   fill(205, 140, 70);
   ellipse(px, py, 30, 16);
@@ -4861,6 +5292,8 @@ function drawPieAt(px, py) {
   line(px - 9, py - 6, px + 3, py - 2);
   line(px - 3, py - 8, px + 9, py - 4);
   noStroke();
+  if (cut) ctx.restore();
+  if (tilted) pop();
 }
 
 // 厨师绘制：可见性规则 ——
@@ -4923,14 +5356,34 @@ function drawWindowBakerClipped() {
   ctx.restore();
 }
 
-// 厨师全身（巡逻 / 门洞里时）
+// 厨师全身（巡逻时）
+// 和蓝色玻璃橱窗里的厨师一样高：橱窗里从头顶（橱窗顶下 10）到玻璃下沿是 68px，屋外全身也是 68px
+//（以前屋外的厨师只有 38 高，一出门就"缩水"）。头 20、肩宽 13、腰宽 11 和橱窗里一样；
+// 躯干 28 + 腿 21（原来 16 + 12，按比例放大）。头心在 baker.y - 40、头顶 y - 50（bakerHeadY）。
+// 脚底仍在 baker.y + 18（走位 / 碰撞都按基准点算，不受影响）
 var BAKER_BODY = [245, 245, 245], BAKER_SKIN = [240, 200, 160], BAKER_HAT = [255, 255, 255];
-var BAKER_HEAD_D = 20, BAKER_TOP_W = 13, BAKER_WAIST_W = 9;
+var BAKER_HEAD_D = 20, BAKER_TOP_W = 13, BAKER_WAIST_W = 11;
+var BAKER_WINDOW_TORSO = (displayWindow.y + displayWindow.h) - (displayWindow.y + 29);   // 49 = 橱窗里肩膀到腰的高度（drawShopWindowBaker 用）
+var BAKER_TORSO = 28;
+var BAKER_LEG = 21;                                  // 腿长（脚底 = baker.y + 18）
+function bakerGeom(y) {                              // 厨师的肩 / 腰 / 脚：脚底固定在 y + 18
+  var footY = y + 18, hipY = footY - BAKER_LEG;
+  return { shY: hipY - BAKER_TORSO, hipY: hipY, footY: footY };
+}
+function bakerHeadY() { return bakerGeom(baker.y).shY - BAKER_HEAD_D / 2 + 1; }   // 头心高度（站着、没弯腰时）
 function drawFullBaker() {
-  var R = drawStickFigure({ x: baker.x, y: baker.y, headD: BAKER_HEAD_D, topW: BAKER_TOP_W, waistW: BAKER_WAIST_W,
-    bodyCol: BAKER_BODY, headCol: BAKER_SKIN, phase: walkPhase(baker.x, baker.y), amp: walkAmp('baker', baker.x, baker.y) });
+  // 朝向跟着 baker.facing（走动时 facing 就是走的方向；站着转身看别处时也跟着转）
+  var st = walkState('baker', baker.x, baker.y, bakerWant());
+  var R = drawStickFigure(Object.assign({ x: baker.x, y: baker.y, headD: BAKER_HEAD_D, topW: BAKER_TOP_W, waistW: BAKER_WAIST_W,
+    bodyCol: BAKER_BODY, headCol: BAKER_SKIN, st: st, phase: walkPhase(baker.x, baker.y), amp: st.amp }, bakerGeom(baker.y)));
   drawBakerHat(R.headX, R.headY, 1);
-  drawBakerFace(R, baker.facing < Math.PI / 2 ? 1 : -1);
+  drawBakerFace(R);
+}
+// 厨师面朝的方向换算成人物朝向：竖着（朝玩家 / 背着玩家）还是侧面朝左 / 右
+function bakerWant() {
+  var cx = Math.cos(baker.facing), sy = Math.sin(baker.facing);
+  if (Math.abs(cx) < 0.45) { return { view: sy > 0 ? 'front' : 'back' }; }
+  return { view: 'side', face: cx > 0 ? 1 : -1 };
 }
 
 // 厨师上半身（在窗户里时）：头 + 帽子 + 白围裙肩膀，下半身被窗台/房子挡住
@@ -4941,10 +5394,12 @@ var WINDOW_BODY_H = WINDOW_SILL_Y - WINDOW_BODY_TOP; // 38 = 302 -> 340
 function drawWindowBaker() {
   var bx = baker.x;
   // 火柴人的上半身：梯形底边 = 窗洞下沿，被窗台接住；腿不画（在窗台后面）
+  // 放派时正面朝玩家（横着走到窗口的话，站定后转过来）
+  var st = walkState('baker', baker.x, baker.y, { view: 'front' });
   var R = drawStickFigure({ x: bx, y: 0, shY: WINDOW_BODY_TOP, hipY: WINDOW_BODY_TOP + WINDOW_BODY_H, footY: WINDOW_BODY_TOP + WINDOW_BODY_H,
-    headD: 22, topW: BAKER_TOP_W, waistW: 11, bodyCol: BAKER_BODY, headCol: BAKER_SKIN, legs: false });
+    headD: 22, topW: BAKER_TOP_W, waistW: 11, bodyCol: BAKER_BODY, headCol: BAKER_SKIN, legs: false, st: st, phase: walkPhase(baker.x, baker.y), amp: st.amp });
   drawBakerHat(R.headX, R.headY, 1.1);
-  drawBakerFace(R, baker.facing < Math.PI / 2 ? 1 : -1);
+  drawBakerFace(R);
 }
 
 // 厨师帽：帽箍 + 鼓起来的帽顶。k 用来把帽子按头的大小放大缩小
@@ -4957,6 +5412,8 @@ function drawBakerHat(cx, cy, k) {
 
 // 厨师的眼睛：两点，朝哪边看就往哪边偏（dir：1 = 朝右，-1 = 朝左）
 function drawBakerFace(R, dir) {
+  if (R.view === 'back') { noStroke(); return; }                       // 背面朝玩家：看不见眼睛
+  if (dir === undefined) { dir = R.side > 0.5 ? R.face : (baker.facing < Math.PI / 2 ? 1 : -1); }   // 侧面时眼睛朝脸的方向偏
   fill(40, 40, 50);
   circle(R.headX - 5 + dir * 2, R.headY + 1, 3.4);
   circle(R.headX + 5 + dir * 2, R.headY + 1, 3.4);
@@ -5003,8 +5460,10 @@ function drawShopWindowBaker() {
   var top = displayWindow.y;
   // 火柴人的上半身（深蓝色调）：梯形底边在玻璃下沿（top + 高度），
   // 站在橱窗里时正好"踩"在下沿上；超出玻璃的部分由裁剪去掉，不会露到墙外
-  var R = drawStickFigure({ x: bx, y: 0, shY: top + 29, hipY: top + displayWindow.h, footY: top + displayWindow.h,
-    headD: 20, topW: BAKER_TOP_W, waistW: 11, bodyCol: [60, 90, 140], headCol: [70, 100, 150], legs: false });
+  // 他在玻璃后面横着走过 -> 侧面（胳膊一前一后摆）；站着不动时保持上次的朝向
+  var st = walkState('baker', baker.x, baker.y);
+  var R = drawStickFigure({ x: bx, y: 0, shY: top + 29, hipY: top + 29 + BAKER_WINDOW_TORSO, footY: top + 29 + BAKER_WINDOW_TORSO,
+    headD: BAKER_HEAD_D, topW: BAKER_TOP_W, waistW: BAKER_WAIST_W, bodyCol: [60, 90, 140], headCol: [70, 100, 150], legs: false, st: st, phase: walkPhase(baker.x, baker.y), amp: st.amp });
   fill(80, 110, 160);
   ellipse(R.headX, R.headY - 10, 24, 11);     // 厨师帽
   // 蓝色玻璃的覆盖层不在这里画（只有小偷在屋里偷蛋糕时压，见 drawDisplayGlassFront）
@@ -5075,12 +5534,12 @@ function drawThiefInGlassBody() {
     var hip = pose.hip - pose.rise;
 
     // 火柴人（小偷的深色衣服隔着蓝玻璃，画成偏蓝的深色剪影）：腿在陈列柜后面，不画
-    var R = drawStickFigure({ x: x, y: hip, shY: hip - 10, hipY: hip + 8, footY: hip + 8,
+    var R = drawStickFigure({ x: x, y: hip, shY: hip - 13, hipY: hip + 7, footY: hip + 7,
       headD: THIEF_HEAD_D, topW: THIEF_TOP_W, waistW: THIEF_WAIST_W,
       bodyCol: [46, 74, 120], headCol: [60, 92, 140], legs: false, arms: false, headDX: -pose.lean });
     // 眼罩
     fill(32, 46, 78);
-    rect(R.headX - 9, R.headY - 2, 18, 5);
+    rect(R.headX - THIEF_MASK_W / 2, R.headY - 2, THIEF_MASK_W, THIEF_MASK_H);
   });
 }
 
@@ -5120,8 +5579,8 @@ function drawScoldMarks() {
   }
 
   // 起点：厨师头部前方一点
-  var hx = baker.x + 14;
-  var hy = baker.y - 20;
+  var hx = baker.x + BAKER_TOP_W + 3;
+  var hy = bakerHeadY();               // 头部前方（和头心一样高）
 
   // 厨师与小男孩的距离
   var dx = boy.x - baker.x;
@@ -5184,14 +5643,17 @@ function drawZigzagLine(x0, y0, ang, len) {
   noStroke();
 }
 
-// 小偷绘制（原有逻辑 + 木箱里的脑袋）
+// 小偷绘制（原有逻辑 + 木箱里探出的头 + 翻进 / 翻出木箱的空翻）
 function drawThief() {
-  // 躲在木箱里：只从箱口露出一个小脑袋
+  // 正在翻进 / 翻出木箱：蓄力 -> 空翻 -> 落地三段各画各的
+  if (crateFlip.phase !== "none") {
+    drawCrateFlip();
+    return;
+  }
+
+  // 躲在木箱里：头探出箱口张望，两只手扒着箱沿；身体留在箱子后面被木箱挡住
   if (thief.hidingInCrate) {
-    fill(60, 60, 70);
-    circle(thief.x, crate.y - 2, 14);
-    fill(30, 30, 40);
-    rect(thief.x - 6, crate.y - 4, 12, 4); // 眼罩
+    drawThiefInCrate(0);
     return;
   }
 
@@ -5215,11 +5677,11 @@ function drawThief() {
 
   // 正常状态：全身
   var bend = planePickBend();
-  thiefStick(bend);
+  var R = thiefStick(bend);
 
   // 蛋糕已经得手：怀里抱着那块白色的三层小蛋糕（逃跑时最明显）
   if (cake.stolen && bend <= 0) {
-    drawHeldCake(thief.x, thief.y - 2);
+    drawHeldCake(thief.x + R.face * 5 * R.side, thief.y - 4);
   }
 
   // 移动目标点标记
@@ -5239,64 +5701,223 @@ function drawThief() {
 //   o.shY / o.hipY / o.footY   肩线 / 腰线 / 脚底的 y（不传就按 o.y 算）
 //   o.headD       头的直径        o.topW / o.waistW   肩半宽 / 腰半宽（梯形上宽下窄）
 //   o.bodyCol / o.headCol        身子 / 头的填色
-//   o.phase       走路相位（弧度）：两条腿、两条胳膊按它交替摆动；0 = 站着不动
+//   o.st          walkState() 的返回值：朝向（正面 / 背面 / 侧面）+ 转身进度
+//   o.phase / o.amp   走路相位（弧度）和摆动幅度 0~1；0 = 站着不动
 //   o.legs / o.arms   false = 不画腿 / 胳膊（在窗户里，下半身被窗台挡住）
-//   o.headDX      头相对身子横着挪多少（前倾时头先探出去）
-//   返回 { headX, headY, shL, shR, hipY }：头心、左右肩膀、腰线，给帽子 / 眼罩这些后续绘制用
+//   o.headDX      头相对身子横着挪多少
+//   o.lean / o.reach / o.bend   上半身以腰为轴转过去的角度；o.reach = 近端那只手要够到的点（按 o.bend 伸过去）
+//   o.armCol / o.armW / o.handR   近端那只胳膊的颜色、线宽、手上的圆点（不传 = 黑色线段，没有圆点）
+//   朝向分三种（见 walkState）：
+//     正面 / 背面：竖着走（屏幕上往下走 = 正面朝玩家，往上走 = 背面）。两条腿轮流抬起来迈步，
+//                  两条胳膊小幅前后摆：迈左腿时右臂朝前，迈右腿时左臂朝前。
+//     侧面：横着走。身子变窄，两条腿一前一后摆开，朝玩家这侧的胳膊在身子前面摆，
+//          背向玩家那侧的胳膊画在身子后面（浅灰），只露出晃出身体轮廓的那一点和手。
+//   朝向一变，肢体从旧姿势滑到新姿势（整个人横着压扁一下），这就是"转身"。
+//   返回 { headX, headY, shL, shR, hipY, view, face, side, lean }：头心、左右肩膀、腰线，
+//   朝向、侧面朝哪边（1 右 / -1 左）、此刻有多少是侧面（0~1）、上半身转了多少（给眼罩用）
 var STICK_LINE = [34, 30, 36];     // "黑"色线条（腿、胳膊、勾边）
+var STICK_FAR_ARM = [112, 108, 118];   // 侧面时背向玩家那条胳膊：隔着身子，露出部分画成浅灰
 var STICK_EDGE_W = 1.6;            // 头和梯形的勾边线宽
-var STICK_LIMB_W = 2.6;            // 胳膊和腿的线宽
-var STICK_WALK_SWING = 0.5;        // 走路时腿前后摆的幅度（弧度）
+var STICK_LIMB_W = 2.6;            // 腿的线宽
 var STICK_ARM_W = 2.3;             // 胳膊比腿细一点
-function stickLine(w) {
-  stroke(STICK_LINE[0], STICK_LINE[1], STICK_LINE[2]);
+var STICK_FOOT_LEN = 4.5;          // 侧面：脚（朝前的一小横）
+var STICK_FRONT_SWING = 0.2;       // 正面 / 背面：胳膊前后摆的幅度（弧度）
+var STICK_FRONT_LIFT = 6;          // 正面 / 背面：迈出去的腿抬起多少像素
+var STICK_SIDE_SWING = 0.5;        // 侧面：腿前后摆开的角度（弧度）
+var STICK_SIDE_ARM = 0.5;          // 侧面：胳膊前后摆的角度（弧度）
+var STICK_TURN_FRAMES = 7;         // 转身过渡用几帧
+var STICK_TURN_SQUASH = 0.5;       // 转身到一半时横着压扁多少（侧面翻面时最明显）
+function stickLine(w, col) {
+  var c = col || STICK_LINE;
+  stroke(c[0], c[1], c[2]);
   strokeWeight(w);
   strokeCap(ROUND);
+}
+function lerpPt(a, b, t) {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+}
+// 一条胳膊：肩膀 s 出发，按角度 ang 摆（ux = +1 表示角度为正时朝 +x），分上臂 / 前臂两段，前臂摆得更多
+function stickArm(s, ux, ang, len) {
+  var e = [s[0] + ux * Math.sin(ang) * len * 0.5, s[1] + Math.cos(ang) * len * 0.5];
+  var a2 = ang * 1.5;
+  return { s: [s[0], s[1]], e: e, h: [e[0] + ux * Math.sin(a2) * len * 0.5, e[1] + Math.cos(a2) * len * 0.5] };
+}
+// 某一种朝向下的姿势。g 里是几何参数（x / shY / hipY / footY / headD / topW / waistW / armLen / phase / amp）
+function stickPose(g, view, face) {
+  var phase = g.phase, amp = g.amp, s = Math.sin(phase);
+  var legLen = g.footY - g.hipY, armLen = g.armLen;
+  var bob = -0.6 * amp * (1 + Math.cos(2 * phase));     // 两腿并拢时身子最高，迈开时最低
+  var P = { view: view, face: face, legs: [], feet: [], body: [], armL: null, armR: null, far: null };
+  if (view === 'side') {
+    var f = face, hw = g.waistW * 0.62, tw = g.topW * 0.6;     // 侧面身子窄
+    for (var i = 0; i < 2; i++) {
+      var sg = i === 0 ? 1 : -1;                              // 左腿 / 右腿
+      var a = f * STICK_SIDE_SWING * amp * s * sg;            // 左腿在前时右腿在后
+      var lift = amp * 2.2 * Math.max(0, Math.cos(phase) * sg);   // 正在往前甩的那条腿略抬起
+      var hx = g.x, hy = g.hipY + bob;                        // 侧面两条腿从同一个腰点出去，只靠前后摆分开
+      var fx = hx + Math.sin(a) * legLen, fy = g.footY - lift;
+      P.legs.push([hx, hy, fx, fy]);
+      P.feet.push([fx, fy, fx + f * STICK_FOOT_LEN, fy]);
+    }
+    P.body = [[g.x - tw, g.shY + bob], [g.x + tw, g.shY + bob], [g.x + hw, g.hipY + bob], [g.x - hw, g.hipY + bob]];
+    P.head = [g.x + f * 1, g.shY - g.headD / 2 + 1 + g.headDY, g.headD / 2, g.headD / 2];
+    var sh = [g.x + f * 1, g.shY + 2 + bob];
+    P.armL = stickArm(sh, f, -f * STICK_SIDE_ARM * amp * s, armLen);   // 左腿在前时右臂在前
+    P.armR = stickArm(sh, f, f * STICK_SIDE_ARM * amp * s, armLen);
+    P.far = f > 0 ? 'L' : 'R';        // 面朝右时右臂在玩家这侧，左臂在身后；面朝左反之
+  } else {
+    for (var j = 0; j < 2; j++) {
+      var inward = j === 0 ? 1 : -1;                          // 朝身子中间的方向
+      var liftF = amp * STICK_FRONT_LIFT * Math.max(0, s * (j === 0 ? 1 : -1));
+      var hx0 = g.x - inward * (g.waistW - 2), hy0 = g.hipY + bob;
+      P.legs.push([hx0, hy0, hx0 + inward * liftF * 0.35, g.footY - liftF]);   // 迈出去的腿：脚抬起，略向中间收
+      P.feet.push(null);                                     // 正面没有脚这一横
+    }
+    P.body = [[g.x - g.topW, g.shY + bob], [g.x + g.topW, g.shY + bob], [g.x + g.waistW, g.hipY + bob], [g.x - g.waistW, g.hipY + bob]];
+    P.head = [g.x + g.headDX, g.shY - g.headD / 2 + 1 + g.headDY, g.headD / 2, g.headD / 2];
+    // 迈步时对侧的胳膊朝前（屏幕左边的腿迈出 <=> 屏幕右边的胳膊朝前）。
+    // 朝前 = 在屏幕上略向身子中间、略缩短。背面时人物的左右和屏幕左右是反的，所以摆动镜像一下
+    var m = view === 'back' ? -1 : 1;
+    var sw = m * amp * STICK_FRONT_SWING * s;
+    var shL = [g.x - g.topW + 1, g.shY + 2 + bob], shR = [g.x + g.topW - 1, g.shY + 2 + bob];
+    var fwd = sw / STICK_FRONT_SWING * 0.06 * armLen;         // 朝前摆时手略抬高（透视上变短）
+    P.armL = stickArm(shL, 1, -0.06 - sw, armLen);  if (fwd < 0) P.armL.h[1] -= -fwd;
+    P.armR = stickArm(shR, -1, -0.06 + sw, armLen); if (fwd > 0) P.armR.h[1] -= fwd;
+    P.frontArms = ['L', 'R'];
+  }
+  return P;
+}
+function mixArm(a, b, t) {
+  return { s: lerpPt(a.s, b.s, t), e: lerpPt(a.e, b.e, t), h: lerpPt(a.h, b.h, t) };
+}
+// 旧姿势 A -> 新姿势 B 的过渡（t = 0 还在 A，t = 1 到了 B）
+function stickMix(A, B, t, cx, cy) {
+  var P = { legs: [], feet: [], body: [], head: [0, 0, 0, 0], armL: mixArm(A.armL, B.armL, t), armR: mixArm(A.armR, B.armR, t), behind: null, front: [] };
+  for (var i = 0; i < 2; i++) {
+    var a = A.legs[i], b = B.legs[i];
+    P.legs.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]);
+    var fa = A.feet[i], fb = B.feet[i];
+    if (fa && fb) P.feet.push([fa[0] + (fb[0] - fa[0]) * t, fa[1] + (fb[1] - fa[1]) * t, fa[2] + (fb[2] - fa[2]) * t, fa[3] + (fb[3] - fa[3]) * t]);
+    else if (fb) P.feet.push([fb[0], fb[1], fb[0] + (fb[2] - fb[0]) * t, fb[1]]);   // 从正面转过来：脚随着转过来慢慢长出来
+  }
+  for (var k = 0; k < 4; k++) P.body.push(lerpPt(A.body[k], B.body[k], t));
+  P.head = [A.head[0] + (B.head[0] - A.head[0]) * t, A.head[1] + (B.head[1] - A.head[1]) * t,
+            A.head[2] + (B.head[2] - A.head[2]) * t, A.head[3] + (B.head[3] - A.head[3]) * t];
+  var aSide = A.view === 'side', bSide = B.view === 'side';
+  var arm;
+  if (bSide) {
+    // 新姿势是侧面：背向玩家那条胳膊从身子后面慢慢露出来（前半段还藏在身子里）
+    arm = P['arm' + B.far];
+    if (t >= 0.5) {
+      var k2 = (t - 0.5) * 2;
+      P.behind = { s: lerpPt([cx, cy + 2], arm.s, k2), e: lerpPt([cx, cy + 6], arm.e, k2), h: lerpPt([cx, cy + 10], arm.h, k2) };
+    }
+    P.front = [B.far === 'L' ? 'R' : 'L'];
+  } else if (aSide && t < 0.5) {
+    // 旧姿势是侧面：背向玩家那条胳膊在转身前半段还在身后，后半段转到身前
+    var fa2 = P['arm' + A.far];
+    P.behind = { s: fa2.s.slice(), e: fa2.e.slice(), h: fa2.h.slice() };
+    P.front = [A.far === 'L' ? 'R' : 'L'];
+  } else {
+    P.front = ['L', 'R'];
+  }
+  return P;
 }
 function drawStickFigure(o) {
   var x = o.x, y = o.y;
   var shY = o.shY !== undefined ? o.shY : y - 10;
   var hipY = o.hipY !== undefined ? o.hipY : y + 6;
   var footY = o.footY !== undefined ? o.footY : y + 18;
-  var topW = o.topW, waistW = o.waistW, headD = o.headD;
-  var swing = o.phase ? sin(o.phase) * STICK_WALK_SWING * (o.amp !== undefined ? o.amp : 1) : 0;   // 左腿朝前摆时右腿朝后
-  var legLen = footY - hipY, armLen = (o.armLen !== undefined ? o.armLen : Math.abs(shY - hipY) + 6);
-  var R = { headX: x + (o.headDX || 0), headY: shY - headD / 2 + 1, shL: [x - topW + 1, shY + 2], shR: [x + topW - 1, shY + 2], shY: shY, hipY: hipY };
+  var armLen = o.armLen !== undefined ? o.armLen : Math.abs(shY - hipY) + 6;
+  var st = o.st || null;
+  var view = st ? st.view : 'front', face = st ? st.face : 1, t = st ? st.turn : 1;
+  var g = { x: x, shY: shY, hipY: hipY, footY: footY, headD: o.headD, topW: o.topW, waistW: o.waistW, armLen: armLen,
+            phase: o.phase || 0, amp: o.amp !== undefined ? o.amp : 0, headDX: o.headDX || 0, headDY: o.headDY || 0 };
+  var A = stickPose(g, st ? st.from : view, st ? st.fromFace : face), B = stickPose(g, view, face);
+  var P = stickMix(A, B, t, x, hipY);
 
-  // ---- 腿：从腰两侧出去，前后交替 ----
+  // ---- 转身：整个人横着压扁一下（侧面翻面时压得最扁），像真的转过去了 ----
+  var sq = 1 - (A.view === 'side' && B.view === 'side' ? STICK_TURN_SQUASH : 0.15) * Math.sin(Math.PI * t);
+  if (sq < 0.999) {
+    var sqf = function (p) { return [x + (p[0] - x) * sq, p[1]]; };
+    for (var i = 0; i < P.legs.length; i++) {
+      P.legs[i] = sqf(P.legs[i].slice(0, 2)).concat(sqf(P.legs[i].slice(2)));
+      if (P.feet[i]) P.feet[i] = sqf(P.feet[i].slice(0, 2)).concat(sqf(P.feet[i].slice(2)));
+    }
+    for (var k = 0; k < 4; k++) P.body[k] = sqf(P.body[k]);
+    P.head[0] = sqf([P.head[0], P.head[1]])[0]; P.head[2] *= Math.sqrt(sq);
+    P.armL = { s: sqf(P.armL.s), e: sqf(P.armL.e), h: sqf(P.armL.h) };
+    P.armR = { s: sqf(P.armR.s), e: sqf(P.armR.e), h: sqf(P.armR.h) };
+    if (P.behind) P.behind = { s: sqf(P.behind.s), e: sqf(P.behind.e), h: sqf(P.behind.h) };
+  }
+
+  // ---- 上半身以腰为轴转过去（弯腰捡东西）：腿不动，梯形、头、两条胳膊的肩膀都跟着转 ----
+  var lean = o.lean || 0;
+  if (lean) {
+    var cl = Math.cos(lean), sl = Math.sin(lean);
+    var rot = function (p) { var dx = p[0] - x, dy = p[1] - hipY; return [x + dx * cl - dy * sl, hipY + dx * sl + dy * cl]; };
+    for (var k2 = 0; k2 < 4; k2++) P.body[k2] = rot(P.body[k2]);
+    var hc = rot([P.head[0], P.head[1]]); P.head[0] = hc[0]; P.head[1] = hc[1];
+    [P.armL, P.armR, P.behind].forEach(function (ar) { if (ar) { ar.s = rot(ar.s); ar.e = rot(ar.e); ar.h = rot(ar.h); } });
+  }
+  // 近端那只手按弯腰程度伸向目标点（越弯越够得着）
+  var near = P.front[P.front.length - 1];
+  var nearArm = P['arm' + near];
+  if (o.reach && o.bend > 0) {
+    var h = lerpPt(nearArm.s, o.reach, o.bend), dxh = h[0] - nearArm.s[0], dyh = h[1] - nearArm.s[1];
+    var L = Math.sqrt(dxh * dxh + dyh * dyh) || 1;
+    nearArm.e = [nearArm.s[0] + dxh * 0.5 + dyh / L * 2.5, nearArm.s[1] + dyh * 0.5 - dxh / L * 2.5];
+    nearArm.h = h;
+  }
+  // 两只手各捧在一个点上（小男孩捧着派）：上臂从肩膀向外向下走，肘部朝外撇，前臂折回来到手上的点
+  if (o.hands) {
+    var hl = o.hands[0], hr = o.hands[1];
+    P.armL.e = [hl[0] - 2.5, hl[1] + 6]; P.armL.h = [hl[0], hl[1]];
+    P.armR.e = [hr[0] + 2.5, hr[1] + 6]; P.armR.h = [hr[0], hr[1]];
+  }
+
+  // ---- 腿（+ 侧面的脚）----
   if (o.legs !== false) {
     stickLine(STICK_LIMB_W);
-    line(x - waistW + 2, hipY, x - waistW + 2 + sin(swing) * legLen, hipY + cos(swing) * legLen);
-    line(x + waistW - 2, hipY, x + waistW - 2 - sin(swing) * legLen, hipY + cos(swing) * legLen);
+    for (var l = 0; l < 2; l++) { line(P.legs[l][0], P.legs[l][1], P.legs[l][2], P.legs[l][3]); }
+    for (var f = 0; f < 2; f++) { var ft = P.feet[f]; if (ft) line(ft[0], ft[1], ft[2], ft[3]); }
     noStroke();
   }
-
-  // ---- 胳膊：从两个肩膀垂下来，走路时和腿反着摆（画在身子后面：朝里摆的那条被身子挡住，像是远端那条）----
-  if (o.arms !== false) {
-    var rest = o.armRaise ? o.armRaise * HALF_PI : 0.22;      // 0.22 = 稍微向外撇着
-    var sw = o.phase ? sin(o.phase) * STICK_WALK_SWING * 0.8 * (o.amp !== undefined ? o.amp : 1) : 0;
-    var aL = rest + sw, aR = rest - sw;                    // aL / aR：离竖直的角度（正 = 向外）；胳膊和同侧的腿反着摆
-    stickLine(STICK_ARM_W);
-    line(R.shL[0], R.shL[1], R.shL[0] - sin(aL) * armLen, R.shL[1] + cos(aL) * armLen);
-    line(R.shR[0], R.shR[1], R.shR[0] + sin(aR) * armLen, R.shR[1] + cos(aR) * armLen);
-    noStroke();
-  }
-
+  var drawArm = function (ar, col, w) { stickLine(w, col); line(ar.s[0], ar.s[1], ar.e[0], ar.e[1]); line(ar.e[0], ar.e[1], ar.h[0], ar.h[1]); noStroke(); };
+  // ---- 背向玩家那条胳膊：画在身子后面，浅灰 ----
+  if (o.arms !== false && P.behind) drawArm(P.behind, STICK_FAR_ARM, STICK_ARM_W);
   // ---- 梯形上半身（黑色勾边）----
   fill(o.bodyCol[0], o.bodyCol[1], o.bodyCol[2]);
   stroke(STICK_LINE[0], STICK_LINE[1], STICK_LINE[2]);
   strokeWeight(STICK_EDGE_W);
   strokeJoin(ROUND);
-  quad(x - topW, shY, x + topW, shY, x + waistW, hipY, x - waistW, hipY);
+  quad(P.body[0][0], P.body[0][1], P.body[1][0], P.body[1][1], P.body[2][0], P.body[2][1], P.body[3][0], P.body[3][1]);
   noStroke();
-
   // ---- 头（黑色勾边）----
   fill(o.headCol[0], o.headCol[1], o.headCol[2]);
   stroke(STICK_LINE[0], STICK_LINE[1], STICK_LINE[2]);
   strokeWeight(STICK_EDGE_W);
-  circle(R.headX, R.headY, headD);
+  ellipse(P.head[0], P.head[1], P.head[2] * 2, P.head[3] * 2);
   noStroke();
-  return R;
+  // ---- 身前的胳膊：侧面只有朝玩家这侧的一条；正面 / 背面两条都有 ----
+  if (o.arms !== false) {
+    for (var q = 0; q < P.front.length; q++) {
+      var id = P.front[q], ar = P['arm' + id];
+      if ((id === near && o.reach && o.armCol) || (o.hands && o.armCol)) {
+        drawArm(ar, o.armCol, o.armW || STICK_ARM_W);
+        if (o.handDot !== false) {   // handDot = false：手上的圆点不在这儿画（小男孩的手要压在派之上，在 drawGivePie 里画）
+          fill(o.armCol[0], o.armCol[1], o.armCol[2]);
+          circle(ar.h[0], ar.h[1], (o.handR || 3.5) * 2);
+          noStroke();
+        }
+      } else {
+        drawArm(ar, null, STICK_ARM_W);
+      }
+    }
+  }
+  var sideAmt = (A.view === 'side' ? 1 - t : 0) + (B.view === 'side' ? t : 0);
+  return { headX: P.head[0], headY: P.head[1], headRX: P.head[2], shL: P.armL.s, shR: P.armR.s, hipY: hipY,
+           view: view, face: face, side: sideAmt, lean: lean };
 }
 
 // 走路相位：按人走过的路程算（x+y），两条腿按它交替摆
@@ -5304,62 +5925,183 @@ function walkPhase(x, y) {
   return (x + y) * 0.28;
 }
 
-// 摆动幅度 0~1：人在动就升到 1，停下来了慢慢落回 0（腿并直站好，不会冻在迈了半步的姿势上）
+// 每个人物的行走状态（按 key 区分）：摆动幅度 + 朝向 + 转身进度。
+//   每帧调用一次，传人物此刻的位置：
+//     · 位置动了 -> 摆动幅度升到 1；停下来了慢慢落回 0（腿并直站好）
+//     · 竖着走（y 变得多）：往下走 = 正面朝玩家，往上走 = 背面
+//     · 横着走（x 变得多）：侧面，脸朝走的方向
+//     · want：强制朝向（比如弯腰捡东西时侧对着纸飞机）；wantIdle：站着不动时的朝向
+//     · 朝向变了 -> 记下旧朝向，turn 从 0 走到 1（STICK_TURN_FRAMES 帧），绘制时在两个姿势间过渡
 var WALK_AMPS = {};
-function walkAmp(key, x, y) {
+function walkState(key, x, y, want, wantIdle) {
   var a = WALK_AMPS[key];
-  if (!a) { a = WALK_AMPS[key] = { x: x, y: y, amp: 0 }; }
-  var moving = Math.abs(a.x - x) > 0.01 || Math.abs(a.y - y) > 0.01;
+  if (!a) { a = WALK_AMPS[key] = { x: x, y: y, amp: 0, view: 'front', face: 1, from: 'front', fromFace: 1, turn: 1 }; }
+  var dx = x - a.x, dy = y - a.y;
+  var moving = Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01;
   a.amp = constrain(a.amp + (moving ? 0.25 : -0.12), 0, 1);
+  var view = a.view, face = a.face;
+  if (moving) {
+    if (Math.abs(dy) > Math.abs(dx)) { view = dy > 0 ? 'front' : 'back'; }
+    else { view = 'side'; face = dx > 0 ? 1 : -1; }
+  } else if (wantIdle) {
+    if (wantIdle.view) view = wantIdle.view;
+    if (wantIdle.face) face = wantIdle.face;
+  }
+  if (want) {
+    if (want.view) view = want.view;
+    if (want.face) face = want.face;
+  }
+  if (view !== a.view || (view === 'side' && face !== a.face)) {
+    a.from = a.view; a.fromFace = a.face; a.view = view; a.face = face; a.turn = 0;
+  }
+  a.turn = Math.min(1, a.turn + 1 / STICK_TURN_FRAMES);
   a.x = x; a.y = y;
-  return a.amp;
+  return a;
+}
+// 兼容旧名字：只要摆动幅度
+function walkAmp(key, x, y) {
+  return walkState(key, x, y).amp;
 }
 
 // 小偷：火柴人（黑勾边的头 + 深色梯形上半身 + 黑色胳膊和腿）+ 黑眼罩。
-// bend = 弯腰程度 0~1：腿不动，梯形 + 头以腰线为轴朝纸飞机那边转过去，一条手臂伸向纸飞机
-var THIEF_HEAD_D = 18, THIEF_TOP_W = 10, THIEF_WAIST_W = 7;
+// bend = 弯腰程度 0~1：腿不动，梯形 + 头以腰线为轴朝纸飞机那边转过去，近端那条手臂伸向纸飞机
+// opt（可选，空翻时用）：st 直接指定朝向、phase / amp 指定腿和胳膊的姿势、lean 上半身前倾
+// 尺寸：头 22、肩宽 12、腰宽 8、躯干 21、腿 14（原来 18 / 10 / 7 / 16 / 12）。脚底固定在 thief.y + 18，
+// 往上长：肩 y-17、腰 y+4、头心 y-27、头顶 y-38（原来 y-29）。碰撞 / 走位都按基准点算，不受影响
+var THIEF_HEAD_D = 22, THIEF_TOP_W = 12, THIEF_WAIST_W = 8;
+var THIEF_TORSO = 21, THIEF_LEG = 14;
 var THIEF_BODY = [50, 50, 65], THIEF_SKIN = [230, 190, 150], THIEF_MASK = [30, 30, 40];
-function thiefStick(bend) {
+var THIEF_MASK_W = 22, THIEF_MASK_H = 6;      // 眼罩：横跨整个头
+function thiefGeom(y) {                      // 小偷的肩 / 腰 / 脚：脚底固定在 y + 18
+  var footY = y + 18, hipY = footY - THIEF_LEG;
+  return { shY: hipY - THIEF_TORSO, hipY: hipY, footY: footY };
+}
+function thiefStick(bend, opt) {
+  opt = opt || {};
   var x = thief.x, y = thief.y;
   var bendNow = bend !== undefined ? bend : planePickBend();
-  var phase = walkPhase(x, y), amp = walkAmp('thief', x, y);
-  var spec = { headD: THIEF_HEAD_D, topW: THIEF_TOP_W, waistW: THIEF_WAIST_W, bodyCol: THIEF_BODY, headCol: THIEF_SKIN };
-  if (bendNow <= 0) {
-    var R = drawStickFigure(Object.assign({}, spec, { x: x, y: y, phase: phase, amp: amp }));
-    fill(THIEF_MASK[0], THIEF_MASK[1], THIEF_MASK[2]);
-    rect(R.headX - 9, R.headY - 2, 18, 5);
-    noStroke();
-    return R;
+  var picking = planePick.state === 'pick';
+  var st = opt.st || walkState('thief', x, y, picking ? { view: 'side', face: -planePick.dir } : null);
+  var o = Object.assign({ x: x, y: y, headD: THIEF_HEAD_D, topW: THIEF_TOP_W, waistW: THIEF_WAIST_W, bodyCol: THIEF_BODY, headCol: THIEF_SKIN,
+            st: st, phase: opt.phase !== undefined ? opt.phase : walkPhase(x, y),
+            amp: opt.amp !== undefined ? opt.amp : st.amp }, thiefGeom(y));
+  if (bendNow > 0) {
+    o.lean = -planePick.dir * PLANE_PICK_BEND * bendNow;     // dir = 站在飞机哪一侧（1 右 / -1 左），朝另一侧弯
+    o.reach = planePickTarget();
+    o.bend = bendNow;
+    o.armCol = [226, 182, 140]; o.armW = 4;                    // 肤色的手臂 + 手
+  } else if (opt.lean !== undefined) {
+    o.lean = opt.lean;
   }
-  // ---- 弯腰：腿站着不动 ----
-  var ang = -planePick.dir * PLANE_PICK_BEND * bendNow, hipY = y + 6;   // dir = 站在飞机哪一侧（1 右 / -1 左），朝另一侧弯
-  stickLine(STICK_LIMB_W);
-  line(x - THIEF_WAIST_W + 2, hipY, x - THIEF_WAIST_W + 2, y + 18);
-  line(x + THIEF_WAIST_W - 2, hipY, x + THIEF_WAIST_W - 2, y + 18);
-  noStroke();
-  // ---- 梯形 + 头以腰线为轴转过去 ----
-  push();
-  translate(x, hipY);
-  rotate(ang);
-  var R2 = drawStickFigure(Object.assign({}, spec, { x: 0, y: 0, shY: -16, hipY: 0, footY: 0, legs: false, arms: false }));
-  fill(THIEF_MASK[0], THIEF_MASK[1], THIEF_MASK[2]);
-  rect(R2.headX - 9, R2.headY - 2, 18, 5);
-  pop();
-  noStroke();
-  // ---- 手臂：从肩膀伸向纸飞机（越弯越够得着）----
-  var sh = planePickShoulder(bendNow);
-  var hand = planePickHand(bendNow);
-  stroke(226, 182, 140);         // 肤色的手臂
-  strokeWeight(4);
-  strokeCap(ROUND);
-  line(sh[0], sh[1], hand[0], hand[1]);
-  noStroke();
-  fill(230, 190, 150);
-  circle(hand[0], hand[1], 7);
-  noStroke();
-  return null;
+  var R = drawStickFigure(o);
+  drawThiefMask(R);     // 眼罩：跟着头一起转
+  return R;
 }
 
+// 小偷的黑眼罩：眼睛那一行一条横着的深色带子，跟着头的位置和倾斜角走
+function drawThiefMask(R) {
+  push();
+  translate(R.headX, R.headY);
+  rotate(R.lean);
+  fill(THIEF_MASK[0], THIEF_MASK[1], THIEF_MASK[2]);
+  rect(-THIEF_MASK_W / 2, -2, THIEF_MASK_W, THIEF_MASK_H);
+  pop();
+  noStroke();
+}
+
+// 此刻小偷要不要画在木箱后面那一层（箱子正面挡住他）：
+//   躲在箱里 -> 后面；翻的过程中人在箱子那一侧（箱子右沿以左）-> 后面；
+//   翻进去之前的蓄力（人站在箱子右侧落脚点）、翻出来落到落脚点之后 -> 前面，和平时一样
+function thiefBehindCrateNow() {
+  if (thief.hidingInCrate) {
+    return true;
+  }
+  if (crateFlip.phase === "none") {
+    return false;
+  }
+  var t = (millis() - crateFlip.startAt) / 1000;
+  if (crateFlip.phase === "in" && t < CRATE_FLIP_DUCK_T) {
+    return false;
+  }
+  return thief.x < crate.x + crate.w - 2;
+}
+
+// 躲在木箱里：露出来的头和站着的小偷是同一个（肤色圆头 + 黑勾边 + 黑眼罩），头探出箱口、
+// 两只手扒着箱沿，还会左右轻轻张望。人整体画在木箱后面，肩膀以下被箱子正面挡住。
+// sink = 整个人往下缩了多少（0 = 正常探头；翻出来之前缩头、翻进来之后探头时用）
+function drawThiefInCrate(sink) {
+  var peek = CRATE_PEEK_W * sin(millis() / 650);          // 张望：头左右晃
+  var st = walkState('thief', thief.x, thief.y, { view: 'front', face: 1 });   // 正脸朝着玩家
+  var R = drawStickFigure(Object.assign({ x: crateCX, y: crate.y + CRATE_HEAD_DY + sink, headD: THIEF_HEAD_D, topW: THIEF_TOP_W,
+                            waistW: THIEF_WAIST_W, bodyCol: THIEF_BODY, headCol: THIEF_SKIN,
+                            st: st, phase: 0, amp: 0, headDX: peek, arms: false }, thiefGeom(crate.y + CRATE_HEAD_DY + sink)));
+  drawThiefMask(R);
+  // 两只手扒着箱沿（胳膊在箱子后面看不见，只露出手）
+  if (sink <= 0.01) {
+    stroke(STICK_LINE[0], STICK_LINE[1], STICK_LINE[2]);
+    strokeWeight(1);
+    fill(THIEF_SKIN[0], THIEF_SKIN[1], THIEF_SKIN[2]);
+    circle(crateCX - 11 + peek * 0.4, crate.y - 2, 8);
+    circle(crateCX + 11 + peek * 0.4, crate.y - 2, 8);
+    noStroke();
+  }
+}
+
+// 蓄力 / 落地：以脚底为支点把人横着拉宽、竖着压扁（蹲一下），其余还是正常的小偷
+function drawStickSquash(sx, sy) {
+  push();
+  translate(thief.x, thief.y + 18);
+  scale(sx, sy);
+  translate(-thief.x, -(thief.y + 18));
+  var R = thiefStick(0);
+  if (cake.stolen) {
+    drawHeldCake(thief.x + R.face * 5 * R.side, thief.y - 4);   // 怀里的蛋糕跟着一起蹲
+  }
+  pop();
+}
+
+// 翻进 / 翻出木箱的三段（位置由 updateCrateFlip 每帧算好）：
+//   蓄力：翻进去 = 在落脚点蹲一下；翻出来 = 在箱里缩头（头沉到箱口以下）
+//   空中：腿前后分开、上半身前倾，整个人绕着身子中心顺着翻的方向转一整圈（起跳落地那一下慢、中间快）
+//   落地：翻进去 = 头从箱口下面升上来；翻出来 = 落在落脚点蹲一下起身
+function drawCrateFlip() {
+  var t = (millis() - crateFlip.startAt) / 1000;
+  var leapT0 = CRATE_FLIP_DUCK_T, leapT1 = leapT0 + CRATE_FLIP_LEAP_T;
+  var f = crateFlip.dir, isIn = crateFlip.phase === "in";
+  if (t < leapT0) {
+    var u = constrain(t / leapT0, 0, 1);
+    if (isIn) {
+      drawStickSquash(1 + 0.10 * u, 1 - 0.16 * u);
+    } else {
+      drawThiefInCrate(CRATE_HEAD_SINK * u * u);
+    }
+    return;
+  }
+  if (t >= leapT1) {
+    var v = constrain((t - leapT1) / CRATE_FLIP_LAND_T, 0, 1);
+    if (isIn) {
+      drawThiefInCrate(CRATE_HEAD_SINK * (1 - v) * (1 - v));
+    } else {
+      drawStickSquash(1 + 0.10 * (1 - v), 1 - 0.16 * (1 - v));
+    }
+    return;
+  }
+  var w = (t - leapT0) / CRATE_FLIP_LEAP_T;
+  var e = w * w * (3 - 2 * w);
+  walkState('thief', thief.x, thief.y);        // 只为让朝向 / 摆动状态跟上空中位置（落地后接着用）
+  var cy = thief.y - 10;                         // 绕身子中心（腰和头之间）转
+  push();
+  translate(thief.x, cy);
+  rotate(f * TWO_PI * e);
+  translate(-thief.x, -cy);
+  var R = thiefStick(0, { st: { view: 'side', face: f, from: 'side', fromFace: f, turn: 1 },
+                         phase: HALF_PI, amp: 1, lean: f * CRATE_FLIP_LEAN });
+  // 怀里的蛋糕跟着一起翻
+  if (cake.stolen) {
+    drawHeldCake(thief.x + R.face * 5 * R.side, thief.y - 4);
+  }
+  pop();
+}
 
 // 小偷怀里那块小蛋糕：只有 18px 宽的三层小方块 + 粉色、咖色小点
 function drawHeldCake(cx, cy) {
@@ -5379,40 +6121,61 @@ function drawHeldCake(cx, cy) {
 }
 
 // ---------------- 画面最右边的木牌（"溜走"出口） ----------------
-// 从头到尾都立在画面最右边：一块木牌，带楔形的木纹，深棕色勾边；牌面上画一个朝右的米黄色箭头
-// （箭头用深一点的黄色勾边）。作用和原来的黄色箭头一样：拿到蛋糕之后点它 -> 小偷往右边跑出画面 = 通关。
+// 从头到尾都立在画面最右边：一根细木杆，顶上接一块横长的木牌，杆底贴着地面线。
+// 总高和左边面包店的门差不多（70px）。牌面带楔形的木纹，深棕色勾边；
+// 上面画一个朝右的米黄色箭头（箭头用深一点的黄色勾边）。
+// 作用和原来的黄色箭头一样：拿到蛋糕之后点最右边这一条 -> 小偷往右边跑出画面 = 通关。
 // 拿到蛋糕之后牌后面有一圈暖光轻轻呼吸，提示"这里能点了"。
-var SIGN_W = 56, SIGN_H = 140;
-var SIGN_CX = CANVAS_W - EXIT_ZONE_W / 2;
-var SIGN_CY = 320;
+var SIGN_CX = CANVAS_W - EXIT_ZONE_W / 2;       // 木杆 / 木牌的水平中心
+var SIGN_TOTAL_H = 70;                          // 从地面到牌顶：和面包店的门（70px）一样高
+var SIGN_POST_W = 7;                            // 木杆宽度
+var SIGN_POST_H = 42;                           // 地面到牌底：木杆露出来的长度
+var SIGN_BOARD_W = 48, SIGN_BOARD_H = 28;       // 木牌宽高（横长）
+var SIGN_GROUND_Y = null;                       // 木杆脚下的地面线 y（setup 之后算，见 signGroundY）
 var SIGN_WOOD = [176, 122, 74];        // 牌面木色
+var SIGN_POST_WOOD = [150, 102, 60];  // 木杆木色（比牌面深一点）
 var SIGN_EDGE = [78, 46, 26];          // 深棕色勾边
 var SIGN_WEDGE = [124, 76, 42];        // 楔形纹理（深）
 var SIGN_WEDGE_LIGHT = [204, 156, 100]; // 楔形纹理（浅）
 var SIGN_SEAM = [110, 66, 38];         // 板缝
 var SIGN_ARROW = [255, 238, 176];      // 米黄色的箭头
 var SIGN_ARROW_EDGE = [224, 170, 66];  // 深一点的黄色（箭头勾边）
+var SIGN_CY = null;                   // 木牌中心 y（setup 之后算）
 
-function signRect() {
-  return { x: SIGN_CX - SIGN_W / 2, y: SIGN_CY - SIGN_H / 2, w: SIGN_W, h: SIGN_H };
+// 木杆脚下那条地面线的 y：地平线是往下弯的弧线（见 groundY），所以按木杆所在的 x 算
+function signGroundY() {
+  return groundY(SIGN_CX);
+}
+function initSign() {
+  SIGN_GROUND_Y = signGroundY();
+  SIGN_CY = SIGN_GROUND_Y - SIGN_POST_H - SIGN_BOARD_H / 2;
 }
 
-// 木牌上的楔形纹理：三块木板，每块里撒 5 个细长的楔子（一头宽一头尖），位置、长短按固定编号算，不随帧变
+// 木牌（牌面）的矩形
+function signRect() {
+  return { x: SIGN_CX - SIGN_BOARD_W / 2, y: SIGN_GROUND_Y - SIGN_POST_H - SIGN_BOARD_H, w: SIGN_BOARD_W, h: SIGN_BOARD_H };
+}
+// 木杆的矩形：顶头塞在木牌后面（多出 2px 压在牌底下，接缝不漏光），底端正好在地面线上
+function signPostRect() {
+  return { x: SIGN_CX - SIGN_POST_W / 2, y: SIGN_GROUND_Y - SIGN_POST_H - 2, w: SIGN_POST_W, h: SIGN_POST_H + 2 };
+}
+
+// 牌面上的楔形纹理：两块横木板，每块里撒 5 个细长的楔子（一头宽一头尖），位置、长短按固定编号算，不随帧变
 //   每个：[x, y, len, w, 朝左尖, 浅色]
 var SIGN_WEDGES = null;
 function signWedges() {
   if (SIGN_WEDGES) return SIGN_WEDGES;
-  var r = signRect(), list = [], plankH = (r.h - 4) / 3;
-  for (var k = 0; k < 3; k++) {
-    var top = r.y + 2 + k * plankH, bottom = top + plankH;
-    for (var j = 0; j < 7; j++) {
+  var r = signRect(), list = [], plankH = (r.h - 4) / 2;
+  for (var k = 0; k < 2; k++) {
+    var top = r.y + 2 + k * plankH;
+    for (var j = 0; j < 5; j++) {
       var s = 900 + k * 50 + j * 7;
-      var len = 8 + grainRand(s) * 15;
-      var w = 1.6 + grainRand(s + 1) * 1.8;
+      var len = 7 + grainRand(s) * 7;
+      var w = 1.4 + grainRand(s + 1) * 1.4;
       var flip = grainRand(s + 4) < 0.5;             // 尖头朝左
       var room = r.w - 12 - len;                      // 宽的那头能放的范围（尖头那侧要留出自己的长度）
       var x = r.x + 6 + (flip ? len : 0) + grainRand(s + 2) * room;
-      var y = top + 5 + grainRand(s + 3) * (plankH - 10);
+      var y = top + 4 + grainRand(s + 3) * (plankH - 8);
       list.push([Math.round(x * 10) / 10, Math.round(y * 10) / 10, len, w, flip, grainRand(s + 5) < 0.35]);
     }
   }
@@ -5422,11 +6185,11 @@ function signWedges() {
 
 // 朝右的箭头轮廓（局部坐标，原点在箭头中心）
 function signArrowPts() {
-  return [[-16, -6], [4, -6], [4, -14], [18, 0], [4, 14], [4, 6], [-16, 6]];
+  return [[-15, -5], [3, -5], [3, -11], [16, 0], [3, 11], [3, 5], [-15, 5]];
 }
 
 function drawExitSign() {
-  var r = signRect();
+  var r = signRect(), p = signPostRect();
 
   // 拿到蛋糕之后：牌后面一圈暖光（呼吸）
   if (gameState === "play" && cake.stolen && !escape.active) {
@@ -5434,23 +6197,38 @@ function drawExitSign() {
     noStroke();
     for (var g = 3; g >= 1; g--) {                        // 三层一圈套一圈，由里向外越来越淡 = 柔和的光晕
       fill(255, 205, 100, (46 - g * 11) * (0.6 + 0.4 * pulse));
-      rect(r.x - g * 6, r.y - g * 6, r.w + g * 12, r.h + g * 12, 9 + g * 6);
+      rect(r.x - g * 6, r.y - g * 6, r.w + g * 12, r.h + g * 12, 6 + g * 5);
     }
   }
 
-  // 牌面
+  // ---- 白色勾边：木杆（描边 2px）和木牌（描边 3px）各一圈白边，都画在本体外侧 ----
+  // 木杆只勾三边：底端贴着地面线的那一头是平头，白边不会戳到地面线下面去
+  whiteEdgePath([[p.x, SIGN_GROUND_Y], [p.x, p.y], [p.x + p.w, p.y], [p.x + p.w, SIGN_GROUND_Y]], 2, false);
+  whiteEdgeRect(r.x, r.y, r.w, r.h, 4, 3);
+
+  // ---- 木杆（先画，牌压在杆的顶头上）----
+  fill(SIGN_POST_WOOD[0], SIGN_POST_WOOD[1], SIGN_POST_WOOD[2]);
+  stroke(SIGN_EDGE[0], SIGN_EDGE[1], SIGN_EDGE[2]);
+  strokeWeight(2);
+  rect(p.x, p.y, p.w, p.h, 2);
+  // 杆身上一道浅色木纹
+  noStroke();
+  fill(SIGN_WEDGE_LIGHT[0], SIGN_WEDGE_LIGHT[1], SIGN_WEDGE_LIGHT[2], 120);
+  rect(p.x + 2, p.y + 6, 1.4, p.h - 14, 1);
+
+  // ---- 木牌 ----
   fill(SIGN_WOOD[0], SIGN_WOOD[1], SIGN_WOOD[2]);
   stroke(SIGN_EDGE[0], SIGN_EDGE[1], SIGN_EDGE[2]);
   strokeWeight(3);
   strokeJoin(ROUND);
-  rect(r.x, r.y, r.w, r.h, 9);
+  rect(r.x, r.y, r.w, r.h, 4);
 
   // 楔形木纹（裁在牌面里）+ 板缝
   var ctx = (typeof drawingContext !== "undefined" && drawingContext) ? drawingContext : null;
   if (ctx && typeof ctx.clip === "function" && typeof ctx.lineTo === "function") {
     push();
     ctx.beginPath();
-    traceRoundRect(ctx, r.x + 2, r.y + 2, r.w - 4, r.h - 4, 7);
+    traceRoundRect(ctx, r.x + 2, r.y + 2, r.w - 4, r.h - 4, 3);
     ctx.clip();
     noStroke();
     var list = signWedges();
@@ -5461,18 +6239,17 @@ function drawExitSign() {
       fill(c[0], c[1], c[2]);
       triangle(g[0], g[1] - g[3] / 2, g[0], g[1] + g[3] / 2, tipX, g[1]);
     }
-    var seamH = (r.h - 4) / 3;
+    var seamH = (r.h - 4) / 2;
     stroke(SIGN_SEAM[0], SIGN_SEAM[1], SIGN_SEAM[2], 170);
     strokeWeight(1);
     line(r.x + 2, r.y + 2 + seamH, r.x + r.w - 2, r.y + 2 + seamH);
-    line(r.x + 2, r.y + 2 + seamH * 2, r.x + r.w - 2, r.y + 2 + seamH * 2);
     pop();
     // 勾边再描一遍（木纹和板缝压在了内侧的半个描边上）
     noFill();
     stroke(SIGN_EDGE[0], SIGN_EDGE[1], SIGN_EDGE[2]);
     strokeWeight(3);
     strokeJoin(ROUND);
-    rect(r.x, r.y, r.w, r.h, 9);
+    rect(r.x, r.y, r.w, r.h, 4);
   }
 
   // 米黄色的箭头（深黄色的边）
@@ -5515,7 +6292,7 @@ function drawHintText() {
     stateText = "状态：躲藏中（厨师看不到你）";
   } else if (thiefHasRat()) {
     stateText = "状态：手里提着老鼠（靠近左边窗户，点窗口的圆圈把它甩到窗台上）";
-  } else if (plane.state === "landed") {
+  } else if (paperPlane.state === "landed") {
     stateText = "状态：纸飞机落在两栋房子之间（点它，小偷会走过去捡起来）";
   } else {
     stateText = "状态：暴露中（小心厨师的巡逻视野！）";
@@ -5756,29 +6533,44 @@ function drawWinCake(cx, topY) {
 }
 
 // ---------------- 通关方框里的三个小图案 ----------------
-// 蛋糕下面并排三个战利品：派、红色纸飞机、老鼠。三个都勾边，从左到右挨个变暗
-// （亮度 = 原色 × WIN_TROPHY_SHADE[i]，画的时候所有颜色都过一遍 sfill / sstroke）。
-var WIN_TROPHY_SHADE = [1, 0.68, 0.4];   // 从左到右：亮 -> 暗
+// 蛋糕下面并排三个战利品：派、红色纸飞机、老鼠。
+// 一开始三个都覆盖一层灰色，通关方框弹出后每隔 1 秒从左到右逐个恢复原色
+// （画的时候所有颜色都过一遍 sfill / sstroke，按当前灰度往灰上混）。
 var WIN_TROPHY_GAP = 76;                 // 相邻两个的间距
-var trophyShade = 1;                     // 当前正在画的那个图案的亮度（sfill / sstroke 用）
+var WIN_TROPHY_REVEAL_DELAY = 1000;       // 每个图案之间隔多久开始恢复（毫秒）
+var WIN_TROPHY_REVEAL_TIME = 450;         // 从灰到原色的过渡时长（毫秒）
+var trophyGray = 0;                       // 当前正在画的那个图案的灰度（0 = 原色，1 = 全灰）
+function grayBlend(c) {
+  var g = (c[0] + c[1] + c[2]) / 3;       // 亮度（用来当灰色）
+  return [
+    c[0] * (1 - trophyGray) + g * trophyGray,
+    c[1] * (1 - trophyGray) + g * trophyGray,
+    c[2] * (1 - trophyGray) + g * trophyGray
+  ];
+}
 function sfill(c) {
-  fill(c[0] * trophyShade, c[1] * trophyShade, c[2] * trophyShade);
+  var g = grayBlend(c);
+  fill(g[0], g[1], g[2]);
 }
 function sstroke(c) {
-  stroke(c[0] * trophyShade, c[1] * trophyShade, c[2] * trophyShade);
+  var g = grayBlend(c);
+  stroke(g[0], g[1], g[2]);
 }
 
 function drawWinTrophies(cx, cy) {
+  var elapsed = millis() - winShownAt;
   for (var i = 0; i < 3; i++) {
+    // 第 i 个在 (i+1)*WIN_TROPHY_REVEAL_DELAY 时开始恢复原色
+    var revealStart = (i + 1) * WIN_TROPHY_REVEAL_DELAY;
+    trophyGray = constrain(1 - (elapsed - revealStart) / WIN_TROPHY_REVEAL_TIME, 0, 1);
     push();
     translate(cx + (i - 1) * WIN_TROPHY_GAP, cy);
-    trophyShade = WIN_TROPHY_SHADE[i];
     if (i === 0) drawTrophyPie();
     else if (i === 1) drawTrophyPlane();
     else drawTrophyRat();
     pop();
   }
-  trophyShade = 1;
+  trophyGray = 0;
   noStroke();
 }
 
