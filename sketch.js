@@ -2550,10 +2550,10 @@ function drawPieLift() {
 // 点它 -> 小偷走到窗下 -> 把手臂抬到与身体垂直（90°）-> 甩一下，老鼠脱手落到窗台上。
 // ============================================================
 
-// 圆圈的位置：窗户正上方（和小男孩头顶那个圆一样，画在头顶/窗框之上）
+// 圆圈的位置：窗台上方、窗户中下位置（圆图标在窗户内部偏下，靠近窗台）
 function getRatBubbleCenter() {
-  // 窗户正上方：往下压一点，别顶到屋顶上；上面还留着窗框的余地
-  return { x: WINDOW_CX, y: openWindow.y - 20 };
+  // 窗台上方 26px：圆心在 WINDOW_SILL_Y - 26，圆底（+22）离窗台 4px，圆顶在窗户中下部
+  return { x: WINDOW_CX, y: WINDOW_SILL_Y - 26 };
 }
 
 // 圆圈能不能出现（点击判定和绘制共用这一个判断）
@@ -6530,17 +6530,33 @@ function drawWinCake(cx, topY) {
   strokeWeight(2);
   ellipse(cx, y1 + h1 + 6, w1 + 32, 16);
   noStroke();
+  // 盘子蕾丝边：沿盘面上沿一排小圆（以 cx 对称）
+  fill(245, 235, 215);
+  for (var i = -7; i <= 7; i++) {
+    circle(cx + i * 12, y1 + h1 + 3, 6);
+  }
 
   // 三层（从下往上摞，每层自己带裱花）
   drawCakeTier(cx, y1, w1, h1);
   drawCakeTier(cx, y2, w2, h2);
   drawCakeTier(cx, y3, w3, h3);
 
-  // 顶层再补一朵粉色的花
+  // 层间裱花圆点（底层顶沿 + 中层顶沿，以 cx 对称）
   fill(243, 156, 182);
-  circle(cx, y3 - 8, 17);
+  for (var i1 = -6; i1 <= 6; i1++) { circle(cx + i1 * 12, y1 + 2, 5); }
+  for (var i2 = -4; i2 <= 4; i2++) { circle(cx + i2 * 12, y2 + 2, 5); }
+
+  // 顶层一朵对称的粉色五瓣花 + 花心
+  var fy = y3 - 8;
+  fill(243, 156, 182);
+  for (var p = 0; p < 5; p++) {
+    var a = p * TWO_PI / 5 - HALF_PI;
+    circle(cx + cos(a) * 7, fy + sin(a) * 7, 9);
+  }
   fill(250, 202, 216);
-  circle(cx - 4, y3 - 11, 8);
+  circle(cx, fy, 7);
+  fill(255, 240, 180);            // 花心
+  circle(cx, fy, 3);
 }
 
 // ---------------- 通关方框里的三个小图案 ----------------
@@ -6668,14 +6684,16 @@ function drawCakeTier(cx, topY, w, h) {
   rect(cx - w / 2, topY, w, h, 7);
   noStroke();
 
-  // 咖色糖霜：沿上沿排一排小圆，连成波浪边
+  // 咖色糖霜：沿上沿排一排小圆，以 cx 为中心对称（连成波浪边）
   fill(176, 126, 88);
-  for (var x = cx - w / 2 + 6; x <= cx + w / 2 - 6; x = x + 12) {
-    circle(x, topY + 6, 13);
+  var nFrost = Math.floor((w / 2 - 7) / 12);   // 每侧多少个（留 7px 边距）
+  for (var i = -nFrost; i <= nFrost; i++) {
+    circle(cx + i * 12, topY + 6, 13);
   }
-  // 粉色糖珠：中间一排
+  // 粉色糖珠：中间一排，以 cx 为中心对称
   fill(240, 150, 178);
-  for (var x2 = cx - w / 2 + 16; x2 <= cx + w / 2 - 16; x2 = x2 + 18) {
-    circle(x2, topY + h * 0.66, 9);
+  var nBead = Math.floor((w / 2 - 9) / 18);
+  for (var i2 = -nBead; i2 <= nBead; i2++) {
+    circle(cx + i2 * 18, topY + h * 0.66, 9);
   }
 }
