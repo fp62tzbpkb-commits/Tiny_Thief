@@ -105,6 +105,13 @@ var THIEF_R = 14;      // 小偷的碰撞半径（当作圆形处理）
 // "caught" = 被厨师抓住（失败界面）
 var gameState = "start";
 
+// 开始界面分两段：标题屏（"Tiny Thief" + 播放符号）-> 任务屏（"Your mission: The CAKE" + 蛋糕剪影 + 铅笔画圈动画）
+// 点击播放符号 -> mission；画圈动画跑完 -> 自动进入 play
+var startPhase = "title";               // "title" | "mission"
+var missionStartAt = 0;                 // mission 阶段开始的毫秒时间戳
+var MISSION_CIRCLE_TIME = 2000;         // 铅笔在蛋糕上画一圈的总时长（2 秒）
+var MISSION_HOLD_AFTER = 700;           // 画完圈后停留多久再正式进游戏
+
 // 记录上一次鼠标按下的时间和位置，用来过滤"双击的第二次按下"
 var lastPressTime = 0;
 var lastPressX = 0;
@@ -682,10 +689,16 @@ function handleGameClick(mx, my) {
   lastPressY = my;
 
   if (gameState === "start") {
-    // 开始界面：点击进入游戏，并重置出全新的开局状态
-    resetLevel();
-    gameState = "play";
-    showFeedback("游戏开始！小偷藏在左边的木箱里");
+    // 开始界面：标题屏点播放符号 -> 进入任务屏；任务屏画圈动画自动跑完进游戏
+    if (startPhase === "title") {
+      var btn = startButtonPos();
+      var dx = mx - btn.x, dy = my - btn.y;
+      if (dx * dx + dy * dy <= 44 * 44) {   // 圆形播放符号的点击区（比视觉半径稍大）
+        startPhase = "mission";
+        missionStartAt = millis();
+      }
+    }
+    // mission 段不响应点击，等铅笔动画跑完自动进游戏
   } else if (gameState === "play") {
     if (isSecondPress) {
       return;
@@ -2354,6 +2367,7 @@ function thiefHasRat() {
 function startRatLift() {
   rat.state = "lifting";
   rat.liftStart = millis();
+  collectedRat = true;             // 记住：曾经拾取过老鼠（左上角图标亮起）
   // 老鼠在小偷哪一侧，手就往哪边伸
   rat.liftSide = (rat.x < thief.x) ? -1 : 1;
   // 顺手取消"正走去进门 / 正走去交派"这类排队动作（人已经停下来抓老鼠了）
@@ -2788,6 +2802,7 @@ function tryPieClick(mx, my) {
       pieLift.fromX = p.x;
       pieLift.fromY = p.y;
       p.location = "lifting";
+      collectedPie = true;             // 记住：曾经拾取过派（左上角图标亮起）
       showFeedback("小偷拿到了派！");
       if (wasOnSill) {
         onSillPieTaken(); // 窗台上的派消失 -> 触发厨师剧情
@@ -3209,6 +3224,8 @@ function resetLevel() {
   millWindowOpen = false;
   paperPlane.state = "none";
   planeTaken = false;
+  collectedPie = false;
+  collectedRat = false;
   cancelPlanePick();
 
   buildLevel();
@@ -3219,37 +3236,147 @@ function resetLevel() {
 // ============================================================
 
 // ---------------- 开始界面 ----------------
+// 分两段：
+//   title   —— 屏幕中间粗花体 "Tiny Thief"（白色勾边），下方一个"圆中包三角形"的播放符号；
+//              点击符号 -> 进入 mission 段
+//   mission —— 清空标题，改成花体 "Your mission: The CAKE"，下方画一个三层蛋糕剪影；
+//              然后用铅笔字迹在蛋糕上画一个圈（2 秒内画完，笔触有轻重缓急）；
+//              画完停留一会儿 -> 自动进入游戏
+
+// 播放符号的圆心位置（点击判定也用它）
+function startButtonPos() {
+  return { x: CANVAS_W / 2, y: CANVAS_H / 2 + 80 };
+}
 
 function drawStartScreen() {
   background(30, 35, 60);
+  if (startPhase === "title") {
+    drawStartTitle();
+  } else {
+    drawStartMission();
+  }
+}
 
-  fill(255, 210, 120);
+// 标题屏：粗花体 "Tiny Thief" + 播放符号
+function drawStartTitle() {
+  // 标题：粗花体字，暖金色填充 + 白色勾边
   textAlign(CENTER, CENTER);
-  textSize(48);
-  text("小小窃贼：面包店之夜", CANVAS_W / 2, 150);
+  textStyle(BOLDITALIC);
+  textSize(78);
+  stroke(255);
+  strokeWeight(4);
+  fill(255, 210, 120);
+  text("Tiny Thief", CANVAS_W / 2, CANVAS_H / 2 - 70);
 
-  fill(200, 200, 220);
-  textSize(20);
-  text("—— 致敬 Tiny Thief 面包店风车关卡 ——", CANVAS_W / 2, 205);
-
+  // 播放符号：圆（白色描边）+ 三角形（白色实心），带轻微呼吸缩放
+  var btn = startButtonPos();
+  var pulse = 1 + 0.06 * Math.sin(millis() / 380);
+  var br = 36 * pulse;
+  noFill();
+  stroke(255);
+  strokeWeight(4);
+  circle(btn.x, btn.y, br * 2);
   fill(255);
-  textSize(22);
-  text("点击画布任意位置开始游戏", CANVAS_W / 2, 300);
+  noStroke();
+  var tw = 24 * pulse, th = 28 * pulse;
+  // 指向右边的播放三角
+  triangle(btn.x - tw * 0.35, btn.y - th / 2,
+           btn.x - tw * 0.35, btn.y + th / 2,
+           btn.x + tw * 0.65, btn.y);
 
-  fill(180, 180, 200);
-  textSize(16);
-  text("开局：小偷藏在最左边的木箱里，厨师在左边房子的窗户里放派", CANVAS_W / 2, 348);
-  text("点派走近再点一次拾取；点小偷把派放到身前；点小偷也可再拾起", CANVAS_W / 2, 368);
-  text("拿着派靠近小男孩，点他头顶的白色圆圈可以把派送给他", CANVAS_W / 2, 388);
-  text("偷走窗台上的派，厨师会出门巡逻——躲进木箱、草丛或房子里保命", CANVAS_W / 2, 408);
-  text("点两栋房子之间的草丛：小偷钻进去后能左右挪，厨师看不见他", CANVAS_W / 2, 428);
-  text("点击关着的门：小偷会自动走过去开门进屋躲藏", CANVAS_W / 2, 448);
-  text("被厨师责骂后，小男孩把派放地上跑回风车；3 秒后老鼠从右边来啃派", CANVAS_W / 2, 468);
-  text("点老鼠把它提在手里；走到左边窗户附近，点窗口的圆圈把老鼠甩到窗台", CANVAS_W / 2, 488);
-  text("厨师巡逻时看见窗台上的老鼠，会冲过来把它吓跑、一路追出画面", CANVAS_W / 2, 508);
-  text("厨师走到屋外、往小男孩那边去时，点橱窗蛋糕就能偷走它（他回店会发现）", CANVAS_W / 2, 528);
-  text("拿到蛋糕后点画面最右边的木牌：小偷从右边跑出画面 = 通关", CANVAS_W / 2, 548);
-  text("双击画布进入 / 退出全屏", CANVAS_W / 2, 572);
+  noStroke();
+  textStyle(NORMAL);
+}
+
+// 任务屏：花体 "Your mission: The CAKE" + 三层蛋糕剪影 + 铅笔画圈动画
+function drawStartMission() {
+  var elapsed = millis() - missionStartAt;
+
+  // 标语：花体字，白色勾边
+  textAlign(CENTER, CENTER);
+  textStyle(BOLDITALIC);
+  textSize(42);
+  stroke(255);
+  strokeWeight(3);
+  fill(255, 210, 120);
+  text("Your mission: The CAKE", CANVAS_W / 2, 170);
+  noStroke();
+  textStyle(NORMAL);
+
+  // 三层蛋糕剪影（浅色实心形状，铅笔痕才看得见）
+  var cakeCX = CANVAS_W / 2;
+  var cakeTopY = 270;          // 顶层顶的 y
+  drawStartCakeSilhouette(cakeCX, cakeTopY);
+
+  // 铅笔字迹在蛋糕上画一圈（2 秒内完成，带轻重缓急）
+  var rawT = elapsed / MISSION_CIRCLE_TIME;
+  if (rawT < 0) rawT = 0;
+  if (rawT > 1) rawT = 1;
+  // 缓急：非匀速（中段略快、个别地方顿一下）
+  var t = rawT - 0.07 * Math.sin(rawT * Math.PI * 3);
+  if (t < 0) t = 0;
+  if (t > 1) t = 1;
+  // 圆心对准蛋糕中心（顶层顶 270 + 总高 102 的中点 = 321）
+  drawPencilCircle(cakeCX, cakeTopY + 51, 100, t);
+
+  // 画完停留后正式进入游戏
+  if (elapsed >= MISSION_CIRCLE_TIME + MISSION_HOLD_AFTER) {
+    resetLevel();
+    gameState = "play";
+    startPhase = "title";      // 复位，以备下次回到开始界面
+    showFeedback("游戏开始！小偷藏在左边的木箱里");
+  }
+}
+
+// 开始屏的三层蛋糕剪影：浅色实心形状（顶 cx，顶层顶 cakeTopY）
+function drawStartCakeSilhouette(cx, cakeTopY) {
+  var w1 = 170, h1 = 38;   // 底层
+  var w2 = 128, h2 = 34;   // 中层
+  var w3 = 90,  h3 = 30;   // 顶层
+  var y1 = cakeTopY + h3 + h2;       // 底层顶
+  var y2 = cakeTopY + h3;            // 中层顶
+  var y3 = cakeTopY;                 // 顶层顶
+
+  fill(215, 205, 225);
+  noStroke();
+  // 盘子
+  ellipse(cx, y1 + h1 + 6, w1 + 32, 18);
+  // 三层（从下往上）
+  rect(cx - w1 / 2, y1, w1, h1, 7);
+  rect(cx - w2 / 2, y2, w2, h2, 6);
+  rect(cx - w3 / 2, y3, w3, h3, 5);
+  // 顶上一颗樱桃
+  circle(cx, y3 - 8, 16);
+}
+
+// 铅笔字迹画圈：从顶部开始顺时针画一圈，progress 0..1
+// 笔触粗细随角度起伏（轻重），位置带轻微抖动（手绘感）
+function drawPencilCircle(cx, cy, r, progress) {
+  if (progress <= 0) return;
+  var segs = 96;                       // 把整圈切成 96 段，逐段画才能变粗细
+  var startA = -Math.PI / 2;           // 从顶部（12 点钟方向）开始
+  var endAngle = startA + progress * Math.PI * 2;
+  noFill();
+  strokeCap(ROUND);
+  for (var i = 0; i < segs; i++) {
+    var a0 = startA + (i / segs) * Math.PI * 2;
+    if (a0 >= endAngle) break;
+    var a1 = startA + ((i + 1) / segs) * Math.PI * 2;
+    var aEnd = a1 < endAngle ? a1 : endAngle;
+    var mid = (a0 + aEnd) / 2;
+    // 轻重：粗细随角度叠加两个频率的正弦，形成明显的轻重起伏
+    var w = 2.8 + 1.8 * Math.sin(mid * 4.3) + 1.1 * Math.sin(mid * 11 + 0.6);
+    if (w < 1.3) w = 1.3;
+    // 石墨色，深浅也随角度微变
+    var v = Math.round(22 * Math.sin(mid * 6.7 + 0.4));
+    stroke(138 + v, 128 + v, 152 + v);
+    strokeWeight(w);
+    // 手抖：沿法线方向轻微偏移
+    var jx = 0.55 * Math.sin(mid * 21);
+    var jy = 0.55 * Math.cos(mid * 27);
+    arc(cx + jx, cy + jy, r * 2, r * 2, a0, aEnd, OPEN);
+  }
+  noStroke();
 }
 
 // ---------------- 游戏画面 ----------------
@@ -3296,7 +3423,7 @@ function drawGame() {
   drawGivePie();     // 交派相关：头顶白色圆圈 + 胸前移动的派（画在人物之后，盖在上面）
   drawPaperPlane();  // 纸飞机：从风车二层窗户飞出来，落在草丛上（画在草丛和人物之上）
   drawExitSign();    // 画面最右边的木牌（"溜走"出口，从头到尾都在）
-  drawHintText();
+  drawCollectIcons();
   drawFeedback();
 }
 
@@ -4411,6 +4538,8 @@ var PLANE_REST_ANG = Math.PI - 0.18;       // 停在地上时机头的朝向（�
 var PLANE_CLICK_R = 24;                     // 点纸飞机的判定半径
 var paperPlane = { state: "none"};             // 纸飞机：none 没有 / fly 飞行中 / landed 落地
 var planeTaken = false;                    // 小偷已经捡到过纸飞机（代码里记住；重新开始关卡时清零）
+var collectedPie = false;                  // 小偷已经拾取过派（左上角图标亮起；重新开始关卡时清零）
+var collectedRat = false;                  // 小偷已经拾取过老鼠（左上角图标亮起；重新开始关卡时清零）
 
 // ---------------- 小偷捡纸飞机 ----------------
 //   点击落地的纸飞机 -> 小偷走到它旁边（state = "walk"）-> 到站后弯腰伸手去够（state = "pick"）
@@ -5280,6 +5409,15 @@ function drawGivePie() {
 }
 
 // 画一个派。bitten = true 时边上缺一小口（小男孩吃过）；tilt = 倾斜角度（弧度，捧在手里前后晃的时候用）
+// 画一个派。
+//   bitten = true  —— 落地的派（背面朝上）：保留有缺口的椭圆形，但不再画格子酥皮纹
+//   bitten = falsy —— 侧面剪影：下面梯形糕体（深黄）+ 上面蓬松弧形（浅黄）+ 稀疏巧克力碎，整体更深的黄色勾边
+//   tilt = 倾斜角度（弧度，捧在手里前后晃的时候用）
+// 派侧面剪影的颜色（上浅黄 / 下深黄 / 更深黄勾边 / 巧克力碎深棕）
+var PIE_LIGHT_Y = [245, 215, 135];   // 蓬松弧形顶（浅黄）
+var PIE_DARK_Y  = [205, 145, 65];    // 梯形糕体（深黄）
+var PIE_EDGE_Y  = [150, 90, 30];     // 整体勾边（更深的黄）
+var PIE_CHOC    = [82, 50, 28];      // 巧克力碎
 function drawPieAt(px, py, bitten, tilt) {
   var ctx = (typeof drawingContext !== "undefined" && drawingContext) ? drawingContext : null;
   var cut = bitten && ctx && typeof ctx.clip === "function" && typeof ctx.arc === "function";   // 测试替身没有 arc：就当没缺口
@@ -5290,27 +5428,53 @@ function drawPieAt(px, py, bitten, tilt) {
     rotate(tilt);
     translate(-px, -py);
   }
-  if (cut) {
-    // 咬过的缺口：裁剪区域 = 派周围的一块，挖掉一个圆；画完 restore 还原
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(px - 20, py - 20, 40, 40);
-    ctx.arc(px + PIE_BITE_X, py + PIE_BITE_Y, PIE_BITE_R, 0, TWO_PI);
-    ctx.clip("evenodd");
+  if (bitten) {
+    // 落地的派：背面朝上，保留椭圆 + 缺口，删掉原来的两道格子酥皮纹
+    if (cut) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(px - 20, py - 20, 40, 40);
+      ctx.arc(px + PIE_BITE_X, py + PIE_BITE_Y, PIE_BITE_R, 0, TWO_PI);
+      ctx.clip("evenodd");
+    }
+    fill(205, 140, 70);
+    ellipse(px, py, 30, 16);
+    fill(235, 185, 100);
+    ellipse(px, py - 3, 24, 11);
+    if (cut) ctx.restore();
+  } else {
+    // 侧面剪影：蓬松弧形顶（浅黄）+ 梯形糕体（深黄）+ 巧克力碎，整体更深黄勾边
+    // 1) 蓬松弧形顶：12 个顶点的多边形，顶缘有三个明显的鼓包（蓬松感）
+    fill(PIE_LIGHT_Y[0], PIE_LIGHT_Y[1], PIE_LIGHT_Y[2]);
+    stroke(PIE_EDGE_Y[0], PIE_EDGE_Y[1], PIE_EDGE_Y[2]);
+    strokeWeight(1.5);
+    beginShape();
+    vertex(px - 13, py - 1);     // 底左
+    vertex(px - 12, py - 3);
+    vertex(px - 10, py - 5);
+    vertex(px - 8,  py - 8);     // 鼓包 1
+    vertex(px - 5,  py - 5.5);   // 谷
+    vertex(px - 2,  py - 9);     // 鼓包 2（最高）
+    vertex(px + 1,  py - 6);     // 谷
+    vertex(px + 5,  py - 8.5);   // 鼓包 3
+    vertex(px + 8,  py - 5);
+    vertex(px + 10, py - 4);
+    vertex(px + 12, py - 3);
+    vertex(px + 13, py - 1);     // 底右
+    endShape(CLOSE);
+    // 2) 梯形糕体（下宽上窄，深黄）
+    fill(PIE_DARK_Y[0], PIE_DARK_Y[1], PIE_DARK_Y[2]);
+    stroke(PIE_EDGE_Y[0], PIE_EDGE_Y[1], PIE_EDGE_Y[2]);
+    strokeWeight(1.5);
+    quad(px - 13, py - 1, px + 13, py - 1, px + 15, py + 8, px - 15, py + 8);
+    noStroke();
+    // 3) 稀疏巧克力碎（三颗，散在蓬松顶上）
+    fill(PIE_CHOC[0], PIE_CHOC[1], PIE_CHOC[2]);
+    ellipse(px - 5, py - 4, 3, 2.2);
+    ellipse(px + 1, py - 6.5, 3, 2.2);
+    ellipse(px + 6, py - 4, 3, 2.2);
+    noStroke();
   }
-  // 派皮边缘
-  fill(205, 140, 70);
-  ellipse(px, py, 30, 16);
-  // 派面
-  fill(235, 185, 100);
-  ellipse(px, py - 3, 24, 11);
-  // 格子酥皮纹
-  stroke(180, 120, 60);
-  strokeWeight(1.5);
-  line(px - 9, py - 6, px + 3, py - 2);
-  line(px - 3, py - 8, px + 9, py - 4);
-  noStroke();
-  if (cut) ctx.restore();
   if (tilted) pop();
 }
 
@@ -6278,143 +6442,41 @@ function drawExitSign() {
   noStroke();
 }
 
-// 顶部状态提示（含派的状态，新增）
-// 房子放大后屋脊会伸到文字后面（面包店屋脊 y=90），所以文字改成"白字 + 深棕描边"，
-// 压在奶油色屋顶或浅蓝天空上都读得清，不用再盖一层挡住房子的底板。
-function drawHintText() {
-  stroke(46, 32, 20);
-  strokeWeight(3);
-  fill(255);
-  textAlign(LEFT, TOP);
-  textSize(14);
-
-  var stateText;
-  if (escape.active) {
-    stateText = "状态：抱着三层蛋糕往画面右边冲——冲出去就赢了！";
-  } else if (thief.inBakery) {
-    stateText = "状态：正在店里偷蛋糕（厨师一回来就会发现你！）";
-  } else if (thief.hidingInCrate) {
-    stateText = "状态：藏在木箱里（厨师看不到你）";
-  } else if (thief.inHouse) {
-    stateText = "状态：躲在房子里（厨师看不到你，点击屋外可走出）";
-  } else if (thief.inBush) {
-    stateText = "状态：躲在草丛里（厨师看不到你，点草丛左右挪）";
-  } else if (thief.hiding) {
-    stateText = "状态：躲藏中（厨师看不到你）";
-  } else if (thiefHasRat()) {
-    stateText = "状态：手里提着老鼠（靠近左边窗户，点窗口的圆圈把它甩到窗台上）";
-  } else if (paperPlane.state === "landed") {
-    stateText = "状态：纸飞机落在两栋房子之间（点它，小偷会走过去捡起来）";
-  } else {
-    stateText = "状态：暴露中（小心厨师的巡逻视野！）";
+// 左上角的三个收集图标：派、老鼠、纸飞机
+// 每个图标画在白色描边的深色半透明圆里；未拾取 = 灰色，拾取后 = 原色亮起
+// 复用结算画面的 drawTrophyPie / drawTrophyRat / drawTrophyPlane 图案（通过 trophyGray 控制灰度）
+var COLLECT_ICON_R = 20;       // 圆背景半径（直径 40）
+var COLLECT_ICON_GAP = 50;     // 图标间距
+var COLLECT_ICON_X0 = 30;      // 第一个图标中心 x
+var COLLECT_ICON_Y0 = 30;      // 中心 y
+function drawCollectIcons() {
+  var icons = [
+    { got: collectedPie,  draw: drawTrophyPie },
+    { got: collectedRat,  draw: drawTrophyRat },
+    { got: planeTaken,    draw: drawTrophyPlane }
+  ];
+  for (var i = 0; i < 3; i++) {
+    var cx = COLLECT_ICON_X0 + i * COLLECT_ICON_GAP;
+    var cy = COLLECT_ICON_Y0;
+    // 白色描边的深色半透明圆背景（白色勾边）
+    noStroke();
+    fill(30, 22, 16, 170);
+    circle(cx, cy, COLLECT_ICON_R * 2);
+    noFill();
+    stroke(255);
+    strokeWeight(2);
+    circle(cx, cy, COLLECT_ICON_R * 2);
+    noStroke();
+    // 图标内容：未拾取 = 灰色（trophyGray=1），拾取后 = 原色（trophyGray=0）
+    push();
+    translate(cx, cy);
+    scale(0.85);
+    trophyGray = icons[i].got ? 0 : 1;
+    icons[i].draw();
+    pop();
   }
-  text(stateText, 10, 8);
-
-  // 厨师当前动态
-  var bakerText;
-  if (baker.state === "hidden" || baker.state === "waitingPickup" || baker.state === "waitingExit") {
-    bakerText = "厨师：在房子里";
-  } else if (baker.state === "toWindow" || baker.state === "passWindow" || baker.state === "leavingWindow") {
-    bakerText = "厨师：在屋内走动";
-  } else if (baker.state === "placing" || baker.state === "pausing") {
-    bakerText = "厨师：在窗户边";
-  } else if (baker.state === "exiting" || baker.state === "entering") {
-    bakerText = "厨师：在门口";
-  } else if (baker.state === "toBoyScold") {
-    bakerText = "厨师：走向小男孩";
-  } else if (baker.state === "scolding") {
-    bakerText = "厨师：正在责骂小男孩";
-  } else if (baker.state === "noticing") {
-    bakerText = "厨师：发现橱窗里的蛋糕不见了！";
-  } else if (baker.state === "chasingRat") {
-    bakerText = "厨师：发现了窗台上的老鼠，冲过去了！";
-  } else if (baker.state === "chasingInside") {
-    bakerText = "厨师：把派一丢，正从店里冲出来追老鼠";
-  } else if (baker.state === "chasingOut") {
-    bakerText = "厨师：正追着老鼠往街那头跑";
-  } else if (baker.state === "offscreen") {
-    bakerText = "厨师：追着老鼠跑出了画面";
-  } else if (baker.state === "comingBack") {
-    bakerText = "厨师：从街那头走回来了";
-  } else if (baker.state === "patrolAll") {
-    bakerText = "厨师：全线巡逻中（不再回店里放派）";
-  } else {
-    bakerText = "厨师：巡逻中（小心！）";
-  }
-  text(bakerText, 10, 28);
-
-  // 派的统计：每个派都是独立的，这里按位置分类计数展示
-  var sillN = 0;    // 窗台上的
-  var groundN = 0;  // 地上的
-  var handN = 0;    // 递送中的
-  var boyN = 0;     // 小男孩收下的
-  for (var k = 0; k < pies.length; k++) {
-    if (pies[k].location === "sill") {
-      sillN = sillN + 1;
-    } else if (pies[k].location === "ground") {
-      groundN = groundN + 1;
-    } else if (pies[k].location === "handing") {
-      handN = handN + 1;
-    } else if (pies[k].location === "boy") {
-      boyN = boyN + 1;
-    }
-  }
-  var pieText;
-  if (hasCarriedPie()) {
-    pieText = "派：小偷手里 1 个（点小偷放到身前；靠近小男孩可送给他）";
-  } else {
-    pieText = "派：小偷手里 0 个";
-  }
-  pieText = pieText + " ｜ 窗台 " + sillN +
-            " ｜ 地上 " + groundN +
-            " ｜ 递送中 " + handN +
-            " ｜ 小男孩 " + boyN;
-  text(pieText, 10, 48);
-
-  // 小男孩的状态（新增）
-  var boyText;
-  if (boy.state === "hidden") {
-    boyText = "小男孩：在风车里";
-  } else if (boy.state === "exiting") {
-    boyText = "小男孩：正走出风车";
-  } else if (boy.state === "returning") {
-    boyText = "小男孩：放下派，正跑回风车";
-  } else if (boy.state === "inside") {
-    boyText = "小男孩：已经回到风车里";
-  } else {
-    boyText = "小男孩：站在风车左边";
-  }
-  text(boyText, 10, 68);
-
-  // 老鼠的状态（新剧情）
-  var ratText;
-  if (rat.state === "none") {
-    ratText = "老鼠：还没出现（小男孩丢下派 3 秒后，它从画面右边溜过来）";
-  } else if (rat.state === "waiting") {
-    ratText = "老鼠：正从右边赶来……";
-  } else if (rat.state === "coming") {
-    ratText = "老鼠：正沿着地面溜向那个派";
-  } else if (rat.state === "eating") {
-    ratText = "老鼠：正在啃派（点它可以抓）";
-  } else if (rat.state === "walking") {
-    ratText = "老鼠：小偷正悄悄靠近它";
-  } else if (rat.state === "lifting") {
-    ratText = "老鼠：被提着尾巴举在半空，左右摆动";
-  } else {
-    ratText = "老鼠：已经在小偷手里";
-  }
-  text(ratText, 10, 88);
-
-  // 偷蛋糕的时机提示：只在"厨师在外面、正往小男孩那边去（或已经在骂）
-  // 且蛋糕还在、还没开始偷"时出现一行
-  if (isCakeChance() && !cake.stolen && cakeSteal.phase === "none") {
-    text("机会：厨师在屋外 —— 点橱窗里的三层蛋糕偷走它", 10, 108);
-  }
-  // 逃跑提示：蛋糕到手之后，点画面最右边就能溜走通关
-  if (cake.stolen && !escape.active) {
-    text("逃跑：点画面最右边那条（黄色箭头）带着蛋糕溜出画面 = 通关", 10, 128);
-  }
-  noStroke();   // 收尾：后面的绘制不要带着文字描边
+  trophyGray = 0;
+  noStroke();
 }
 
 // 底部点击反馈文字（新增）：所有点击都会给出一句提示
@@ -6601,21 +6663,40 @@ function drawWinTrophies(cx, cy) {
   noStroke();
 }
 
-// 派：派皮 + 派面 + 格子酥皮纹，外圈深咖色勾边
+// 派：侧面剪影 —— 蓬松弧形顶（浅黄）+ 梯形糕体（深黄）+ 稀疏巧克力碎，整体更深黄勾边
+//（通关画面和左上角收集图标共用；通过 sfill/sstroke 走灰度混合）
 function drawTrophyPie() {
-  scale(1.2);             // 派本来就扁，放大一点和另外两个齐整
-  var crust = [205, 140, 70], face = [235, 185, 100], edge = [122, 70, 30], lattice = [176, 112, 56];
-  sfill(crust);
+  scale(1.2);             // 放大一点和另外两个齐整
+  var lightY = PIE_LIGHT_Y, darkY = PIE_DARK_Y, edge = PIE_EDGE_Y, choc = PIE_CHOC;
+  // 1) 蓬松弧形顶（浅黄）：12 顶点多边形，三个鼓包
+  sfill(lightY);
   sstroke(edge);
-  strokeWeight(1.6);
-  ellipse(0, 0, 34, 18);
+  strokeWeight(1.5);
+  beginShape();
+  vertex(-13, -1);     // 底左
+  vertex(-12, -3);
+  vertex(-10, -5);
+  vertex(-8,  -8);     // 鼓包 1
+  vertex(-5,  -5.5);   // 谷
+  vertex(-2,  -9);     // 鼓包 2（最高）
+  vertex(1,   -6);     // 谷
+  vertex(5,   -8.5);   // 鼓包 3
+  vertex(8,   -5);
+  vertex(10,  -4);
+  vertex(12,  -3);
+  vertex(13,  -1);     // 底右
+  endShape(CLOSE);
+  // 2) 梯形糕体（深黄）
+  sfill(darkY);
+  sstroke(edge);
+  strokeWeight(1.5);
+  quad(-13, -1, 13, -1, 15, 8, -15, 8);
   noStroke();
-  sfill(face);
-  ellipse(0, -3, 27, 12);
-  sstroke(lattice);
-  strokeWeight(1.4);
-  line(-10, -6, 3, -2);
-  line(-4, -9, 10, -4);
+  // 3) 稀疏巧克力碎
+  sfill(choc);
+  ellipse(-5, -4, 3, 2.2);
+  ellipse(1, -6.5, 3, 2.2);
+  ellipse(6, -4, 3, 2.2);
   noStroke();
 }
 
