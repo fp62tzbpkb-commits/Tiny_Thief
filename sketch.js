@@ -1593,9 +1593,12 @@ function updateBaker() {
   } else if (baker.state === "chasingOut") {
     // 追着逃跑的老鼠往画面左边跑；老鼠跑没了就一路追出画面
     var chaseX = (rat.state === "diving" || rat.state === "fleeing") ? rat.x : CHASE_OFFSCREEN_X;
-    var chaseY = (rat.state === "diving" || rat.state === "fleeing") ? rat.y : PATROL_Y;
+    // y 只跟老鼠的 x 走，不跟它跳下来的空中轨迹：老鼠 diving 时 y 会到 340 多，
+    // 厨师要是照着那个 y 跑就会钻进墙上的窗洞/橱窗里（被裁剪成半个人）。
+    // 厨师始终贴在街面上跑，最低到 PATROL_Y，保证 y >= 380 一直画全身。
+    var chaseY = PATROL_Y;
     moveBakerStraight(chaseX, chaseY, BAKER_CHASE_SPEED);
-    if (baker.x <= CHASE_OFFSCREEN_X) {
+    if (baker.x <= CHASE_OFFSCREEN_X + 0.01) {   // 留浮点容差：逐帧步进可能停在 -39.999…，严格 <= 会永远卡在 chasingOut
       beginBakerOffscreen();
     }
   } else if (baker.state === "offscreen") {
@@ -1819,7 +1822,10 @@ function bakerSeesRatAtWindow() {
 // 第一步：放弃水平巡逻，斜线直冲窗台正下方
 function beginChaseRat() {
   baker.state = "chasingRat";
-  baker.wp = [{ x: RAT_SILL_POS.x + 8, y: 380 }]; // 墙根那条线（不会再往墙里走）
+  // 墙外那条线（y=398 > 墙底 380）：厨师全身站在街面上，头/上半身不会插进
+  // 放派的窗洞或蓝色橱窗里被"裁剪"成半个人。原来取 380 正好压在墙沿，
+  // 头（y-50）会伸进窗洞，看起来像卡进橱窗。
+  baker.wp = [{ x: RAT_SILL_POS.x + 8, y: 398 }];
   baker.wpIndex = 0;
   showFeedback("厨师看见了窗台上的老鼠，冲了过去！");
 }
@@ -2213,10 +2219,10 @@ function drawBoy() {
   var st = walkState('boy', boy.x, boy.y, null, { view: 'front' });
   // 手里捧着派：两条胳膊弯起来扒在派的两侧（手的位置和派一起晃），头往后仰；派和手本身在 drawGivePie 里画
   var hold = boy.state === "standing" ? boyHoldPose() : null;
-  // 尺寸：头 17、肩宽 10、腰宽 7、躯干 15、腿 10（原来 14 / 8 / 6 / 14 / 9）。脚底固定在 boy.y + 18，往上长：
+  // 尺寸：头 17、上宽 7、下宽 10、躯干 15、腿 10（原来 14 / 8 / 6 / 14 / 9）。脚底固定在 boy.y + 18，往上长：
   // 肩 y-7、腰 y+8、头心 y-14.5、头顶 y-23（原来 y-18）
   var R = drawStickFigure({ x: boy.x, y: boy.y, shY: boy.y - 7, hipY: boy.y + 8, footY: boy.y + 18,
-    headD: 17, topW: 10, waistW: 7, bodyCol: [70, 130, 180], headCol: [240, 200, 160], st: st, phase: walkPhase(boy.x, boy.y), amp: st.amp,
+    headD: 17, topW: 7, waistW: 10, bodyCol: [70, 130, 180], headCol: [240, 200, 160], st: st, phase: walkPhase(boy.x, boy.y), amp: st.amp,
     hands: hold ? [hold.handL, hold.handR] : null, headDY: hold ? boyEatNod(hold.bob) : 0,
     armCol: hold ? BOY_SKIN : null, armW: 2.6, handR: 2.6, handDot: !hold });
   fill(110, 70, 40);
@@ -2416,8 +2422,10 @@ function tryRatClick(mx, my) {
 
 // 画一只老鼠：以"身体中心"为原点，身体横躺；faceLeft = 头朝左
 // tailLen 的尾巴从屁股那端伸出去（提在手里时正好用来对齐手指）
-function drawRatBody(cx, cy, faceLeft, tailLen) {
+// headDY：只让头（含耳、眼、鼻）上下偏移，身体 / 尾巴 / 腿原地不动
+function drawRatBody(cx, cy, faceLeft, tailLen, headDY) {
   var f = faceLeft ? -1 : 1;   // 头的方向
+  var hy = headDY || 0;
 
   // 尾巴：两段折线，先平着出去再往上翘
   stroke(150, 118, 118);
@@ -2432,16 +2440,16 @@ function drawRatBody(cx, cy, faceLeft, tailLen) {
   ellipse(cx, cy, 18, 11);
   // 头
   fill(138, 132, 142);
-  circle(cx + f * 8, cy - 1, 10);
+  circle(cx + f * 8, cy - 1 + hy, 10);
   // 耳朵
   fill(170, 135, 140);
-  circle(cx + f * 6, cy - 5, 5);
+  circle(cx + f * 6, cy - 5 + hy, 5);
   // 鼻子
   fill(232, 150, 160);
-  circle(cx + f * 12, cy, 2.4);
+  circle(cx + f * 12, cy + hy, 2.4);
   // 眼睛
   fill(30, 30, 40);
-  circle(cx + f * 9, cy - 2, 2);
+  circle(cx + f * 9, cy - 2 + hy, 2);
   // 两条后腿（很短的线，表示站在地上）
   stroke(100, 95, 100);
   strokeWeight(1.2);
@@ -2450,7 +2458,7 @@ function drawRatBody(cx, cy, faceLeft, tailLen) {
   noStroke();
 }
 
-// 地上的老鼠：溜过来 / 啃派（啃的时候身体轻微震动）
+// 地上的老鼠：溜过来 / 啃派（啃的时候身体不动，头轻轻上下点动）
 function drawRatOnGround() {
   if (rat.state === "none" || rat.state === "waiting" ||
       rat.state === "lifting" || rat.state === "carried" ||
@@ -2469,15 +2477,9 @@ function drawRatOnGround() {
     return;
   }
 
-  var shakeX = 0;
-  var shakeY = 0;
-  if (rat.state === "eating") {
-    // 两个不同频率的小幅正弦，叠起来就是"啃东西"的轻微抖动
-    shakeX = sin(millis() / 26) * 0.9;
-    shakeY = sin(millis() / 17) * 0.7;
-  }
-
-  drawRatBody(rat.x + shakeX, rat.y - 6 + shakeY, rat.faceLeft, RAT_TAIL_LEN);
+  // 啃派时整只老鼠不再抖：身体 / 尾巴 / 腿都钉在原地，只有头小幅上下点动
+  var headDY = rat.state === "eating" ? sin(millis() / 60) * 1.3 : 0;
+  drawRatBody(rat.x, rat.y - 6, rat.faceLeft, RAT_TAIL_LEN, headDY);
 }
 
 // 被小偷提着的老鼠 + 那条手臂（画在小偷之后，压在他身上）
@@ -5540,11 +5542,11 @@ function drawWindowBakerClipped() {
 
 // 厨师全身（巡逻时）
 // 和蓝色玻璃橱窗里的厨师一样高：橱窗里从头顶（橱窗顶下 10）到玻璃下沿是 68px，屋外全身也是 68px
-//（以前屋外的厨师只有 38 高，一出门就"缩水"）。头 20、肩宽 13、腰宽 11 和橱窗里一样；
+//（以前屋外的厨师只有 38 高，一出门就"缩水"）。头 20、上宽 11、下宽 13 和橱窗里一样；
 // 躯干 28 + 腿 21（原来 16 + 12，按比例放大）。头心在 baker.y - 40、头顶 y - 50（bakerHeadY）。
 // 脚底仍在 baker.y + 18（走位 / 碰撞都按基准点算，不受影响）
 var BAKER_BODY = [245, 245, 245], BAKER_SKIN = [240, 200, 160], BAKER_HAT = [255, 255, 255];
-var BAKER_HEAD_D = 20, BAKER_TOP_W = 13, BAKER_WAIST_W = 11;
+var BAKER_HEAD_D = 20, BAKER_TOP_W = 11, BAKER_WAIST_W = 13;
 var BAKER_WINDOW_TORSO = (displayWindow.y + displayWindow.h) - (displayWindow.y + 29);   // 49 = 橱窗里肩膀到腰的高度（drawShopWindowBaker 用）
 var BAKER_TORSO = 28;
 var BAKER_LEG = 21;                                  // 腿长（脚底 = baker.y + 18）
@@ -5557,9 +5559,15 @@ function drawFullBaker() {
   // 朝向跟着 baker.facing（走动时 facing 就是走的方向；站着转身看别处时也跟着转）
   var st = walkState('baker', baker.x, baker.y, bakerWant());
   var R = drawStickFigure(Object.assign({ x: baker.x, y: baker.y, headD: BAKER_HEAD_D, topW: BAKER_TOP_W, waistW: BAKER_WAIST_W,
-    bodyCol: BAKER_BODY, headCol: BAKER_SKIN, st: st, phase: walkPhase(baker.x, baker.y), amp: st.amp }, bakerGeom(baker.y)));
+    bodyCol: BAKER_BODY, headCol: BAKER_SKIN, st: st, phase: walkPhase(baker.x, baker.y), amp: st.amp,
+    run: bakerIsChasing() }, bakerGeom(baker.y)));
   drawBakerHat(R.headX, R.headY, 1);
   drawBakerFace(R);
+}
+// 厨师是否在追老鼠的那几段（追出去 / 屋里冲出 / 街上冲刺）—— 这些时候用跑步姿势
+function bakerIsChasing() {
+  return baker.state === "chasingRat" || baker.state === "chasingInside" ||
+         baker.state === "chasingOut" || baker.state === "offscreen";
 }
 // 厨师面朝的方向换算成人物朝向：竖着（朝玩家 / 背着玩家）还是侧面朝左 / 右
 function bakerWant() {
@@ -5579,7 +5587,7 @@ function drawWindowBaker() {
   // 放派时正面朝玩家（横着走到窗口的话，站定后转过来）
   var st = walkState('baker', baker.x, baker.y, { view: 'front' });
   var R = drawStickFigure({ x: bx, y: 0, shY: WINDOW_BODY_TOP, hipY: WINDOW_BODY_TOP + WINDOW_BODY_H, footY: WINDOW_BODY_TOP + WINDOW_BODY_H,
-    headD: 22, topW: BAKER_TOP_W, waistW: 11, bodyCol: BAKER_BODY, headCol: BAKER_SKIN, legs: false, st: st, phase: walkPhase(baker.x, baker.y), amp: st.amp });
+    headD: 22, topW: BAKER_TOP_W, waistW: BAKER_WAIST_W, bodyCol: BAKER_BODY, headCol: BAKER_SKIN, legs: false, st: st, phase: walkPhase(baker.x, baker.y), amp: st.amp });
   drawBakerHat(R.headX, R.headY, 1.1);
   drawBakerFace(R);
 }
@@ -5876,7 +5884,7 @@ function drawThief() {
 // 头和梯形用黑色线条勾边；胳膊和腿是黑色线段。
 //   o.x, o.y      身子中心（和以前的矩形身体同一个锚点，判定、站位都不用动）
 //   o.shY / o.hipY / o.footY   肩线 / 腰线 / 脚底的 y（不传就按 o.y 算）
-//   o.headD       头的直径        o.topW / o.waistW   肩半宽 / 腰半宽（梯形上宽下窄）
+//   o.headD       头的直径        o.topW / o.waistW   上半宽 / 下半宽（梯形上窄下宽）
 //   o.bodyCol / o.headCol        身子 / 头的填色
 //   o.st          walkState() 的返回值：朝向（正面 / 背面 / 侧面）+ 转身进度
 //   o.phase / o.amp   走路相位（弧度）和摆动幅度 0~1；0 = 站着不动
@@ -5904,6 +5912,28 @@ var STICK_SIDE_SWING = 0.5;        // 侧面：腿前后摆开的角度（弧度
 var STICK_SIDE_ARM = 0.5;          // 侧面：胳膊前后摆的角度（弧度）
 var STICK_TURN_FRAMES = 7;         // 转身过渡用几帧
 var STICK_TURN_SQUASH = 0.5;       // 转身到一半时横着压扁多少（侧面翻面时最明显）
+
+// ---- 跑步姿势（小偷平时移动 + 厨师追老鼠）----
+// 胳膊不参与摆臂：屈肘、收在身侧，只在起跑 / 停步时从自然下垂过渡过去。
+// 腿按时间交替（1 秒换两回，即每 0.5 秒一次），不跟位移走；速度不变，所以步幅更大、带一点腾空。
+// 站立（amp=0）时所有量和走路一样，所以站着的姿势不会变。
+var RUN_ELBOW_DEG   = 75;     // 屈肘时大臂与小臂的夹角（以肘为顶点的内角）
+var RUN_UPPER_TILT  = 0.20;   // 上臂相对竖直方向往外倾一点（弧度）
+var RUN_ARM_FRAC    = 0.2;    // 跑步时手臂起点：躯干从肩到腰往下 1/5 处（站立时仍从肩下 2px 起）
+var RUN_STEP_MS     = 500;    // 左右腿交替一次的时间（1 秒两回，完整一个来回 1 秒）
+var RUN_HIP_GAP     = 6;      // 侧面跑步：两腿在腰部的间距，避免顶部连成一个点
+var RUN_FRONT_GAP   = 3.5;    // 正面 / 背面：两腿靠近中线的半间距（站立 / 走路 / 跑步统一，站姿和跑姿一样收拢）
+var RUN_FRONT_FAR   = 0.62;   // 正面 / 背面：远侧腿的视觉长度（近大远小，近的满长、远的缩短）
+var RUN_FRONT_ARM_K = 0.30;   // 正面 / 背面：大臂收进身侧后，只露出的一小截小臂长度（占臂长）
+var RUN_SIDE_SWING  = 1.18;   // 侧面：腿前后摆的角度（走路 0.5）
+var RUN_SIDE_REACH  = 1.35;   // 侧面：脚尖往前伸多少倍（步幅加大）
+var RUN_SIDE_LIFT   = 9.5;    // 侧面：前腿抬膝高度（走路 2.2）
+var RUN_FRONT_LIFT  = 15;     // 正面 / 背面：抬腿高度（走路 6）
+var RUN_FRONT_REACH = 1.0;    // 正面 / 背面：抬腿时往身子中间收多少（加大步幅）
+var RUN_HOP         = 3.2;    // 腾空感：一次迈步中身体轻轻抬起的像素
+var RUN_KNEE_TUCK   = 0.4;    // 前腿抬起时脚往回收多少（轻巧的小跳，不是扫地腿）
+var RUN_BACK_LIFT   = 5;      // 迈步到最开时后脚离地高度（小跳：双脚同时腾空）
+var RUN_BACK_TUCK   = 0.7;    // 后脚离地时往腰下收多少
 function stickLine(w, col) {
   var c = col || STICK_LINE;
   stroke(c[0], c[1], c[2]);
@@ -5919,47 +5949,116 @@ function stickArm(s, ux, ang, len) {
   var a2 = ang * 1.5;
   return { s: [s[0], s[1]], e: e, h: [e[0] + ux * Math.sin(a2) * len * 0.5, e[1] + Math.cos(a2) * len * 0.5] };
 }
+// 跑步的胳膊：屈肘蜷缩、紧贴身侧，不随腿摆动。
+// ux = 这一侧朝身外 / 身前的方向；amp 只负责站定（自然垂下）到跑起来（收手）的过渡。
+function stickRunArm(s, ux, len, amp) {
+  var a0 = -0.06 * ux;                                   // 站定时胳膊自然垂着，略微向外
+  var e0 = [s[0] + ux * Math.sin(a0) * len * 0.5, s[1] + Math.cos(a0) * len * 0.5];
+  var h0 = [e0[0] + ux * Math.sin(a0) * len * 0.5, e0[1] + Math.cos(a0) * len * 0.5];
+  // 跑起来：上臂从肩膀往腰侧伸出；前臂朝跑动方向折回（ux 方向），肘部内角正好 RUN_ELBOW_DEG
+  var upperLen = len * 0.42, foreLen = len * 0.42;
+  var u = [ux * Math.sin(RUN_UPPER_TILT), Math.cos(RUN_UPPER_TILT)];
+  var phi = ux * (RUN_ELBOW_DEG * PI / 180 - RUN_UPPER_TILT);
+  var v = [Math.sin(phi), -Math.cos(phi)];                // 肘 -> 手，朝跑动方向折
+  var e1 = [s[0] + u[0] * upperLen, s[1] + u[1] * upperLen];
+  var h1 = [e1[0] + v[0] * foreLen, e1[1] + v[1] * foreLen];
+  return { s: [s[0], s[1]],
+           e: lerpPt(e0, e1, amp),
+           h: lerpPt(h0, h1, amp) };
+}
+// 正面 / 背面跑步的胳膊：大臂往身侧收、被梯形挡住（缩成一点），只留下一小截小臂。
+// amp=0 时和站立时的自然垂臂完全一样；amp 越大，大臂越短、小臂越短，跑起来只剩两条短线。
+function stickFrontRunArm(s, side, len, amp) {
+  var stand = stickArm(s, side, -0.06, len);
+  var e1 = [s[0], s[1]];                                     // 大臂收到肩膀那一点（画出来长度为 0，被身子挡住）
+  var h1 = [s[0] - side * 6, s[1] + len * RUN_FRONT_ARM_K];    // 露在外面的小臂：探出身侧、往下斜一小截
+  return { s: [s[0], s[1]],
+           e: lerpPt(stand.e, e1, amp),
+           h: lerpPt(stand.h, h1, amp) };
+}
+// 跑步相位按时间走：1 秒换两回前后腿，和走了多少像素无关（这样降频不会拖慢移动速度）。
+function runPhase() {
+  return millis() / RUN_STEP_MS * Math.PI;
+}
 // 某一种朝向下的姿势。g 里是几何参数（x / shY / hipY / footY / headD / topW / waistW / armLen / phase / amp）
+// g.run = true 时用跑步姿势（按时间大步轻跳、屈肘不动、两腿腰部错开），否则是原来的走路姿势
 function stickPose(g, view, face) {
-  var phase = g.phase, amp = g.amp, s = Math.sin(phase);
+  var run = !!g.run;
+  var phase = run ? runPhase() : g.phase;                // 跑步按时间，走路仍按走过的路程
+  var amp = g.amp, s = Math.sin(phase);
   var legLen = g.footY - g.hipY, armLen = g.armLen;
-  var bob = -0.6 * amp * (1 + Math.cos(2 * phase));     // 两腿并拢时身子最高，迈开时最低
+  // 正面站立：胳膊别超过躯干下沿（原来臂长 = 躯干 + 6，手会垂到腰下面）。
+  // 只在正面、摆幅为 0 时缩到躯干以内；一跑起来随 amp 平滑恢复原长，侧面 / 背面不受影响。
+  var standArmLen = (g.hipY - g.shY) - 2;
+  var armLenFront = view === 'front' ? armLen + (standArmLen - armLen) * (1 - amp) : armLen;
+  // 跑步时一次迈步轻轻腾空一次；走路时两腿并拢最高、迈开最低
+  var bob = run ? -RUN_HOP * amp * Math.abs(s)
+                : -0.6 * amp * (1 + Math.cos(2 * phase));
   var P = { view: view, face: face, legs: [], feet: [], body: [], armL: null, armR: null, far: null };
+  // 跑步时手臂从躯干往下 1/5 处起；amp=0 时退回原来的肩下 2px，站立姿势不变
+  var armShY = g.shY + 2 + (run ? ((g.hipY - g.shY) * RUN_ARM_FRAC - 2) * amp : 0) + bob;
   if (view === 'side') {
     var f = face, hw = g.waistW * 0.62, tw = g.topW * 0.6;     // 侧面身子窄
-    for (var i = 0; i < 2; i++) {
-      var sg = i === 0 ? 1 : -1;                              // 左腿 / 右腿
-      var a = f * STICK_SIDE_SWING * amp * s * sg;            // 左腿在前时右腿在后
-      var lift = amp * 2.2 * Math.max(0, Math.cos(phase) * sg);   // 正在往前甩的那条腿略抬起
-      var hx = g.x, hy = g.hipY + bob;                        // 侧面两条腿从同一个腰点出去，只靠前后摆分开
-      var fx = hx + Math.sin(a) * legLen, fy = g.footY - lift;
-      P.legs.push([hx, hy, fx, fy]);
-      P.feet.push([fx, fy, fx + f * STICK_FOOT_LEN, fy]);
-    }
+    var swingK = run ? RUN_SIDE_SWING : STICK_SIDE_SWING;
+      var liftK = run ? RUN_SIDE_LIFT : 2.2;
+      for (var i = 0; i < 2; i++) {
+        var sg = i === 0 ? 1 : -1;                              // 左腿 / 右腿
+        var a = f * swingK * amp * s * sg;                      // 左腿在前时右腿在后
+        // 跑步：腿摆到最前面时抬膝最高（sin 相位，和迈步同步）；走路：往前甩的那一刻抬一下（cos 相位）
+        var lift = amp * liftK * Math.max(0, (run ? s : Math.cos(phase)) * sg);
+        var backLift = run ? amp * RUN_BACK_LIFT * Math.max(0, -s * sg) : 0;
+        // 跑步时两条腿的腰点左右分开一点，不到连成一个尖角；站立（amp=0）时仍然并拢
+        var hx = g.x + (run ? sg * RUN_HIP_GAP * amp * 0.5 : 0), hy = g.hipY + bob;
+        var fx = hx + Math.sin(a) * legLen * (run ? RUN_SIDE_REACH : 1), fy = g.footY - lift - backLift;
+        if (run && lift > 0) fx -= f * lift * RUN_KNEE_TUCK;    // 抬膝时脚略回收，像轻轻跳过一步
+        if (backLift > 0) fx += f * backLift * RUN_BACK_TUCK;    // 后脚同时离地、收到腰下
+        P.legs.push([hx, hy, fx, fy]);
+        P.feet.push([fx, fy, fx + f * STICK_FOOT_LEN, fy]);
+      }
     P.body = [[g.x - tw, g.shY + bob], [g.x + tw, g.shY + bob], [g.x + hw, g.hipY + bob], [g.x - hw, g.hipY + bob]];
     P.head = [g.x + f * 1, g.shY - g.headD / 2 + 1 + g.headDY, g.headD / 2, g.headD / 2];
-    var sh = [g.x + f * 1, g.shY + 2 + bob];
-    P.armL = stickArm(sh, f, -f * STICK_SIDE_ARM * amp * s, armLen);   // 左腿在前时右臂在前
-    P.armR = stickArm(sh, f, f * STICK_SIDE_ARM * amp * s, armLen);
+    var sh = [g.x + f * 1, armShY];
+    if (run) {
+      P.armL = stickRunArm(sh, f, armLen, amp);               // 两条胳膊固定收在身侧，不随腿摆
+      P.armR = stickRunArm(sh, f, armLen, amp);
+    } else {
+      P.armL = stickArm(sh, f, -f * STICK_SIDE_ARM * amp * s, armLen);   // 左腿在前时右臂在前
+      P.armR = stickArm(sh, f, f * STICK_SIDE_ARM * amp * s, armLen);
+    }
     P.far = f > 0 ? 'L' : 'R';        // 面朝右时右臂在玩家这侧，左臂在身后；面朝左反之
   } else {
     for (var j = 0; j < 2; j++) {
-      var inward = j === 0 ? 1 : -1;                          // 朝身子中间的方向
-      var liftF = amp * STICK_FRONT_LIFT * Math.max(0, s * (j === 0 ? 1 : -1));
-      var hx0 = g.x - inward * (g.waistW - 2), hy0 = g.hipY + bob;
-      P.legs.push([hx0, hy0, hx0 + inward * liftF * 0.35, g.footY - liftF]);   // 迈出去的腿：脚抬起，略向中间收
+      var sg2 = j === 0 ? 1 : -1;                              // 屏幕左边 / 右边那条腿
+      var hy0 = g.hipY + bob;
+      if (run) {
+        // 正面跑步是朝（或背）着观众跑：腿几乎贴在一起做前后迈，不往左右摆。
+        // 靠视觉长短表现远近 —— 近的那条满长，远的那条缩短，每半个周期换一次。
+        var hx0 = g.x - sg2 * RUN_FRONT_GAP;
+        var nearK = Math.sqrt(Math.abs(s)) * (s < 0 ? -1 : 1) * sg2;   // +1 = 这条腿在前面（近），-1 = 后面（远）
+        var sc = 1 - amp * (1 - RUN_FRONT_FAR) * (1 - nearK) / 2;
+        P.legs.push([hx0, hy0, hx0, hy0 + legLen * sc]);
+      } else {
+        var inward = sg2;                                     // 朝身子中间的方向
+        var liftF = amp * STICK_FRONT_LIFT * Math.max(0, s * sg2);
+        var hx0 = g.x - inward * RUN_FRONT_GAP;   // 站立 / 普通走路也和正面跑步一样收拢
+        P.legs.push([hx0, hy0, hx0 + inward * liftF * 0.35, g.footY - liftF]);
+      }
       P.feet.push(null);                                     // 正面没有脚这一横
     }
     P.body = [[g.x - g.topW, g.shY + bob], [g.x + g.topW, g.shY + bob], [g.x + g.waistW, g.hipY + bob], [g.x - g.waistW, g.hipY + bob]];
     P.head = [g.x + g.headDX, g.shY - g.headD / 2 + 1 + g.headDY, g.headD / 2, g.headD / 2];
-    // 迈步时对侧的胳膊朝前（屏幕左边的腿迈出 <=> 屏幕右边的胳膊朝前）。
-    // 朝前 = 在屏幕上略向身子中间、略缩短。背面时人物的左右和屏幕左右是反的，所以摆动镜像一下
+    // 跑步时大臂收进身侧、只露出一条小臂短线；走路时仍按对侧摆臂
     var m = view === 'back' ? -1 : 1;
     var sw = m * amp * STICK_FRONT_SWING * s;
-    var shL = [g.x - g.topW + 1, g.shY + 2 + bob], shR = [g.x + g.topW - 1, g.shY + 2 + bob];
-    var fwd = sw / STICK_FRONT_SWING * 0.06 * armLen;         // 朝前摆时手略抬高（透视上变短）
-    P.armL = stickArm(shL, 1, -0.06 - sw, armLen);  if (fwd < 0) P.armL.h[1] -= -fwd;
-    P.armR = stickArm(shR, -1, -0.06 + sw, armLen); if (fwd > 0) P.armR.h[1] -= fwd;
+    var shL = [g.x - g.topW + 1, armShY], shR = [g.x + g.topW - 1, armShY];
+    if (run) {
+      P.armL = stickFrontRunArm(shL, 1, armLenFront, amp);
+      P.armR = stickFrontRunArm(shR, -1, armLenFront, amp);
+    } else {
+      var fwd = sw / STICK_FRONT_SWING * 0.06 * armLenFront;  // 朝前摆时手略抬高（透视上变短）
+      P.armL = stickArm(shL, 1, -0.06 - sw, armLenFront);  if (fwd < 0) P.armL.h[1] -= -fwd;
+      P.armR = stickArm(shR, -1, -0.06 + sw, armLenFront); if (fwd > 0) P.armR.h[1] -= fwd;
+    }
     P.frontArms = ['L', 'R'];
   }
   return P;
@@ -6009,7 +6108,8 @@ function drawStickFigure(o) {
   var st = o.st || null;
   var view = st ? st.view : 'front', face = st ? st.face : 1, t = st ? st.turn : 1;
   var g = { x: x, shY: shY, hipY: hipY, footY: footY, headD: o.headD, topW: o.topW, waistW: o.waistW, armLen: armLen,
-            phase: o.phase || 0, amp: o.amp !== undefined ? o.amp : 0, headDX: o.headDX || 0, headDY: o.headDY || 0 };
+            phase: o.phase || 0, amp: o.amp !== undefined ? o.amp : 0, headDX: o.headDX || 0, headDY: o.headDY || 0,
+            run: !!o.run };
   var A = stickPose(g, st ? st.from : view, st ? st.fromFace : face), B = stickPose(g, view, face);
   var P = stickMix(A, B, t, x, hipY);
 
@@ -6060,7 +6160,15 @@ function drawStickFigure(o) {
     for (var f = 0; f < 2; f++) { var ft = P.feet[f]; if (ft) line(ft[0], ft[1], ft[2], ft[3]); }
     noStroke();
   }
-  var drawArm = function (ar, col, w) { stickLine(w, col); line(ar.s[0], ar.s[1], ar.e[0], ar.e[1]); line(ar.e[0], ar.e[1], ar.h[0], ar.h[1]); noStroke(); };
+  var drawArm = function (ar, col, w) {
+    stickLine(w, col);
+    // 长度为 0 的那一段不画（正面跑步时大臂收进身侧被挡住，只剩小臂一条短线）
+    var d1 = Math.sqrt((ar.e[0] - ar.s[0]) * (ar.e[0] - ar.s[0]) + (ar.e[1] - ar.s[1]) * (ar.e[1] - ar.s[1]));
+    var d2 = Math.sqrt((ar.h[0] - ar.e[0]) * (ar.h[0] - ar.e[0]) + (ar.h[1] - ar.e[1]) * (ar.h[1] - ar.e[1]));
+    if (d1 > 0.4) line(ar.s[0], ar.s[1], ar.e[0], ar.e[1]);
+    if (d2 > 0.4) line(ar.e[0], ar.e[1], ar.h[0], ar.h[1]);
+    noStroke();
+  };
   // ---- 背向玩家那条胳膊：画在身子后面，浅灰 ----
   if (o.arms !== false && P.behind) drawArm(P.behind, STICK_FAR_ARM, STICK_ARM_W);
   // ---- 梯形上半身（黑色勾边）----
@@ -6143,9 +6251,9 @@ function walkAmp(key, x, y) {
 // 小偷：火柴人（黑勾边的头 + 深色梯形上半身 + 黑色胳膊和腿）+ 黑眼罩。
 // bend = 弯腰程度 0~1：腿不动，梯形 + 头以腰线为轴朝纸飞机那边转过去，近端那条手臂伸向纸飞机
 // opt（可选，空翻时用）：st 直接指定朝向、phase / amp 指定腿和胳膊的姿势、lean 上半身前倾
-// 尺寸：头 22、肩宽 12、腰宽 8、躯干 21、腿 14（原来 18 / 10 / 7 / 16 / 12）。脚底固定在 thief.y + 18，
+// 尺寸：头 22、上宽 8、下宽 12、躯干 21、腿 14（原来 18 / 10 / 7 / 16 / 12）。脚底固定在 thief.y + 18，
 // 往上长：肩 y-17、腰 y+4、头心 y-27、头顶 y-38（原来 y-29）。碰撞 / 走位都按基准点算，不受影响
-var THIEF_HEAD_D = 22, THIEF_TOP_W = 12, THIEF_WAIST_W = 8;
+var THIEF_HEAD_D = 22, THIEF_TOP_W = 8, THIEF_WAIST_W = 12;
 var THIEF_TORSO = 21, THIEF_LEG = 14;
 var THIEF_BODY = [50, 50, 65], THIEF_SKIN = [230, 190, 150], THIEF_MASK = [30, 30, 40];
 var THIEF_MASK_W = 22, THIEF_MASK_H = 6;      // 眼罩：横跨整个头
@@ -6161,7 +6269,8 @@ function thiefStick(bend, opt) {
   var st = opt.st || walkState('thief', x, y, picking ? { view: 'side', face: -planePick.dir } : null);
   var o = Object.assign({ x: x, y: y, headD: THIEF_HEAD_D, topW: THIEF_TOP_W, waistW: THIEF_WAIST_W, bodyCol: THIEF_BODY, headCol: THIEF_SKIN,
             st: st, phase: opt.phase !== undefined ? opt.phase : walkPhase(x, y),
-            amp: opt.amp !== undefined ? opt.amp : st.amp }, thiefGeom(y));
+            amp: opt.amp !== undefined ? opt.amp : st.amp,
+            run: opt.phase === undefined && bendNow === 0 }, thiefGeom(y));   // 小偷平时是轻快跑步；空翻 / 弯腰捡东西时保留原来的姿势
   // 正在取派（pieLift）：原本垂下的胳膊不画，只留 drawPieLift 里那两条向上伸的，
   // 否则小偷会有四只手
   if (pieLift.phase === "lifting") {
